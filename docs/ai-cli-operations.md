@@ -248,3 +248,7 @@ The Issue heading and search field share one row; the redundant group total is o
 ## Scoped device identities (Unreleased)
 
 Android/Flutter 0.3.0 source adds native-side pseudonymization, uniform event metadata and an embeddable App debug page. The project device panel separates stable device identities, installation IDs and unidentified records; it never groups by model. New emails carry the triggering shortcode and App release. Deploy Collector/Dashboard before SDK consumers; preserve project, package and signing scope. No historical IDs are backfilled. Follow [the device identity protocol, owner-only APIs and target-tablet acceptance matrix](./device-identity.md). Source/build checks do not establish publication, deployment, email delivery or target-device lifecycle behavior.
+
+## Offline request filtering
+
+Run `yarn vitest run apps/server/src/store/offline.test.ts` and the full suite. Use a disposable database for integration checks. Exercise both an HTTP failure and a native outage, then repeat the batch after a restart. Check that offline events are accepted once, preserve their payload under storage type `offline_diagnostic`, and have no issue or alert side effects. Verify a real HTTP 502 and an online timeout remain visible. Use a separate test instance to avoid creating live alerts. Check that existing issue counts survive startup even if raw retention has expired. No per-project configuration or historical reclassification is needed.

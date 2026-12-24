@@ -1,3 +1,4 @@
+import { isOfflineRequest } from './offline';
 import { deviceEventSql } from './devices';
 import { deviceShortCode, type DeviceSummary } from '@health-guard/core';
 import type { Pool, PoolClient } from 'pg';
@@ -162,12 +163,15 @@ export async function createPostgresStore(options: PostgresStoreOptions): Promis
           }
         }
 
+        // Keep the original payload and event ID. A distinct storage type also
+        // excludes diagnostics from detail queries and legacy HTTP backfill.
+        const diagnosticIds = new Set(events.filter(isOfflineRequest).map(e => e.eventId));
         const values: unknown[] = [];
         const placeholders: string[] = [];
 
         for (let i = 0; i < events.length; i++) {
           let payload = events[i];
-          if (payload.type === 'http' && !payload.success) {
+          if (!diagnosticIds.has(payload.eventId) && payload.type === 'http' && !payload.success) {
             payload = { ...payload, fingerprint: createHttpFingerprint(payload) };
           }
 
@@ -179,7 +183,7 @@ export async function createPostgresStore(options: PostgresStoreOptions): Promis
             payload.eventId,
             payload.appKey,
             payload.platform,
-            payload.type,
+            diagnosticIds.has(payload.eventId) ? 'offline_diagnostic' : payload.type,
             payload.timestamp,
             payload.sessionId,
             payload.userId ?? null,
@@ -203,7 +207,7 @@ export async function createPostgresStore(options: PostgresStoreOptions): Promis
 
         const insertedIds = new Set(inserted.rows.map((row) => String(row.event_id)));
         for (const event of events) {
-          if (!insertedIds.has(event.eventId)) continue;
+          if (!insertedIds.has(event.eventId) || diagnosticIds.has(event.eventId)) continue;
           const alertApp = alertApps.get(event.appKey);
           const fingerprint = event.type === 'error' ? event.fingerprint : event.type === 'http' && !event.success ? createHttpFingerprint(event) : null;
           const issueId = fingerprint ? `${event.appKey}:${fingerprint}` : null;
@@ -296,7 +300,7 @@ export async function createPostgresStore(options: PostgresStoreOptions): Promis
 
       let userSql = 'SELECT COUNT(DISTINCT COALESCE(user_id, anonymous_id))::int as affected_users FROM events';
       const userParams: (string | number)[] = [];
-      const userConditions: string[] = [];
+      const userConditions: string[] = ["type <> 'offline_diagnostic'"];
 
       if (appKey) {
         userConditions.push(`app_key = $${userParams.length + 1}`);
@@ -361,7 +365,7 @@ export async function createPostgresStore(options: PostgresStoreOptions): Promis
       const userSql = `
         SELECT app_key, COUNT(DISTINCT COALESCE(user_id, anonymous_id))::int as affected_users
         FROM events
-        WHERE app_key = ANY($1)
+        WHERE app_key = ANY($1) AND type <> 'offline_diagnostic'
         GROUP BY app_key
       `;
       const userResult = await pool.query(userSql, [appKeys]);
@@ -1037,33 +1041,23 @@ async function upsertHttpIssueSnapshot(
   const { event } = aggregate;
   const id = `${event.appKey}:${event.fingerprint}`;
   const message = httpEventSummary(event);
-  const existing = await pool.query('SELECT event_count, last_seen_at, platform_distribution FROM issues WHERE id = $1', [id]);
-
-  if (existing.rows.length === 0) {
-    await pool.query(
-      `INSERT INTO issues (id, app_key, fingerprint, message, error_type, event_count, first_seen_at, last_seen_at, platform_distribution, first_seen_release, last_seen_release)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-      [
-        id,
-        event.appKey,
-        event.fingerprint,
-        message,
-        'http',
-        aggregate.count,
-        aggregate.firstSeenAt,
-        aggregate.lastSeenAt,
-        JSON.stringify(aggregate.platformDistribution),
-        aggregate.firstSeenRelease,
-        aggregate.event.release ?? null
-      ]
-    );
-    return;
-  }
-
+  // Retention can expire raw events. Only reconstruct missing issues on restart.
   await pool.query(
-    `UPDATE issues SET event_count = $1, last_seen_at = $2, last_seen_release = CASE WHEN $6 >= last_seen_at THEN COALESCE($3, last_seen_release) ELSE last_seen_release END,
-           message = CASE WHEN $6 >= last_seen_at THEN $7 ELSE message END, platform_distribution = $4 WHERE id = $5`,
-    [aggregate.count, aggregate.lastSeenAt, aggregate.event.release ?? null, JSON.stringify(aggregate.platformDistribution), id, aggregate.event.timestamp, httpEventSummary(aggregate.event)]
+    `INSERT INTO issues (id, app_key, fingerprint, message, error_type, event_count, first_seen_at, last_seen_at, platform_distribution, first_seen_release, last_seen_release)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT (id) DO NOTHING`,
+    [
+      id,
+      event.appKey,
+      event.fingerprint,
+      message,
+      'http',
+      aggregate.count,
+      aggregate.firstSeenAt,
+      aggregate.lastSeenAt,
+      JSON.stringify(aggregate.platformDistribution),
+      aggregate.firstSeenRelease,
+      aggregate.event.release ?? null
+    ]
   );
 }
 

@@ -194,3 +194,5 @@ MIT License © [Claud-Lu](https://github.com/Claud-Lu)
 ## Network diagnostics / 网络诊断
 
 Web, mini-program and uni-app SDKs support optional network evidence and durable failed-request replay. A standalone Flutter/Dio SDK and Android network-state plugin are in `packages/sdk-flutter`. See [integration, privacy and rollout guidance](./docs/network-diagnostics.md). Source packages and device acceptance are separate from registry publication.
+
+所有项目默认过滤有明确断网证据的请求失败。采集端保留原始诊断，不新增问题、不累计次数、不发告警。已有 HTTP 响应或断网证据不足时仍按原规则处理。参见[操作指南](docs/operator-guide.md#offline-request-filtering)。

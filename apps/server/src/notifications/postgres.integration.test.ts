@@ -50,7 +50,9 @@ describe.skipIf(!databaseUrl)('notification PostgreSQL persistence and concurren
       expect(contextJob.text).not.toContain('=secret');
 
       await store.notifications.saveRule('demo', { ...await store.notifications.getRule('demo'), threshold: 0 });
-      const local: HttpEvent = { ...http, eventId: 'local-h5', platform: 'uniapp-h5', method: 'GET', url: 'http://127.0.0.1:5173/', pageUrl: 'http://127.0.0.1:5173/#/pages/trip', status: undefined, errorMessage: 'Failed to fetch' };
+      // HTTP groups include the target origin. Only the page origin changes
+      // when the same API failure moves from local development to a deployed app.
+      const local: HttpEvent = { ...http, eventId: 'local-h5', platform: 'uniapp-h5', method: 'GET', url: 'https://api.example.com/', pageUrl: 'http://127.0.0.1:5173/#/pages/trip', status: undefined, errorMessage: 'Failed to fetch' };
       await restarted.ingestEvents([local]);
       const localIssue = (await store.listIssues({ appKey: 'demo' })).find(issue => issue.message.includes('Failed to fetch'))!;
       expect(localIssue.eventCount).toBe(1);
@@ -58,6 +60,13 @@ describe.skipIf(!databaseUrl)('notification PostgreSQL persistence and concurren
       expect((await store.notifications.listJobs('u1', 'demo')).some(job => job.text.includes('Event ID: local-h5'))).toBe(false);
       const afterLocalRestart = await createPostgresStore({ pool });
       const deployed: HttpEvent = { ...local, eventId: 'deployed-h5', url: 'https://api.example.com/', pageUrl: 'https://test.example.com/#/pages/trip' };
+      const failedAt = Date.now();
+      await afterLocalRestart.ingestEvents([{ ...deployed, eventId: 'deployed-offline', context: { networkDiagnostics: {
+        failedAt, assessment: { category: 'network_unavailable' },
+        networkAtFailure: { sampledAt: failedAt, available: true, connected: false, online: false, transport: 'none' }
+      } } }]);
+      expect((await pool.query('SELECT 1 FROM notification_local_triggers WHERE issue_id = $1', [localIssue.id])).rows).toHaveLength(1);
+      expect((await store.getIssueDetail(localIssue.id)).issue?.eventCount).toBe(1);
       await Promise.all([afterLocalRestart.ingestEvents([deployed]), restarted.ingestEvents([{ ...deployed, eventId: 'deployed-h5-concurrent' }])]);
       let deployedJobs = (await store.notifications.listJobs('u1', 'demo')).filter(job => job.issueId === localIssue.id);
       expect(deployedJobs).toHaveLength(1);

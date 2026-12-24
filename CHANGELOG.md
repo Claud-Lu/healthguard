@@ -17,6 +17,11 @@
 
 ## [Unreleased]
 
+### 2026-12-24 · Collector offline request filtering
+
+- All projects retain confirmed offline request failures as diagnostics without issue or alert side effects. Startup preserves existing HTTP issue counters.
+- 全项目默认过滤有明确断网证据的失败请求，保留原始诊断，不计入问题或告警。重启时保留已有 HTTP 问题累计值。
+
 ### 2026-10-27：Android / Flutter 设备标识（SDK 源码 0.3.0）
 
 - Flutter 源码 0.3.0：原生 Android ID 按应用与项目命名空间 SHA-256 脱敏，与安装/会话标识独立；记录状态、来源、作用域和失败原因，统一补齐异常与失败请求设备/系统/App/SDK 版本。原始 ID 不跨通道、不落盘、不上报；失败不伪造随机设备标识。

@@ -2,7 +2,7 @@ import { deviceGrouping, deviceShortCode, type DeviceList, type DeviceSummary } 
 import type { DeviceQuery, StoredEvent } from './types';
 
 export function matchesDeviceEvent(event: StoredEvent, query: DeviceQuery): boolean {
-  return event.appKey === query.appKey && (event.type === 'error' || (event.type === 'http' && !event.success))
+  return !event.diagnosticOnly && event.appKey === query.appKey && (event.type === 'error' || (event.type === 'http' && !event.success))
     && (!query.platform || query.platform === event.platform)
     && (query.startTime === undefined || event.timestamp >= query.startTime)
     && (query.endTime === undefined || event.timestamp <= query.endTime);

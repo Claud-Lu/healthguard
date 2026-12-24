@@ -58,7 +58,7 @@ export interface OverviewTotals {
   issues: number;
 }
 
-export type StoredEvent = HealthGuardEvent & { receivedAt?: number | null };
+export type StoredEvent = HealthGuardEvent & { receivedAt?: number | null; diagnosticOnly?: true };
 
 export interface IssueDetail {
   issue: IssueSummary | null;

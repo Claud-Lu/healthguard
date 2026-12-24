@@ -1,3 +1,4 @@
+import { isOfflineRequest } from './offline';
 import { summarizeDevices, matchesDeviceEvent } from './devices';
 import { deviceGrouping } from '@health-guard/core';
 import { createHttpFingerprint, httpEventSummary } from '@health-guard/core';
@@ -87,6 +88,10 @@ export function createMemoryStore(): Store {
       for (const event of events) {
         if (acceptedEventIds.has(event.eventId)) continue;
         acceptedEventIds.add(event.eventId);
+        if (isOfflineRequest(event)) {
+          state.events.push({ ...event, receivedAt, diagnosticOnly: true });
+          continue;
+        }
         let payload: StoredEvent = { ...event, receivedAt };
 
         if (event.type === 'http' && !event.success) {
@@ -139,12 +144,13 @@ export function createMemoryStore(): Store {
         .filter((issue) => matchesIssueStatus(issue, status))
         .filter((issue) => matchesTimeRange(issue.lastSeenAt, startTime, endTime));
       const rangedEvents = events.filter((event) => matchesTimeRange(event.timestamp, startTime, endTime));
-      const affectedUsers = new Set(rangedEvents.map((event) => event.userId ?? event.anonymousId));
+      const counted = rangedEvents.filter(e => !e.diagnosticOnly);
+      const affectedUsers = new Set(counted.map((event) => event.userId ?? event.anonymousId));
 
       return {
         events: rangedEvents.length,
-        errors: rangedEvents.filter((event) => event.type === 'error').length,
-        failedRequests: rangedEvents.filter((event) => event.type === 'http' && !event.success).length,
+        errors: counted.filter((event) => event.type === 'error').length,
+        failedRequests: counted.filter((event) => event.type === 'http' && !event.success).length,
         affectedUsers: affectedUsers.size,
         issues: issues.length
       };
@@ -156,14 +162,15 @@ export function createMemoryStore(): Store {
       return appKeys.map((appKey) => {
         const events = filterEvents(state.events, appKey);
         const issues = Array.from(state.issues.values()).filter((issue) => issue.appKey === appKey).filter((issue) => !issue.archived);
-        const affectedUsers = new Set(events.map((event) => event.userId ?? event.anonymousId));
+        const counted = events.filter(e => !e.diagnosticOnly);
+        const affectedUsers = new Set(counted.map((event) => event.userId ?? event.anonymousId));
 
         return {
           appKey,
           totals: {
             events: events.length,
-            errors: events.filter((event) => event.type === 'error').length,
-            failedRequests: events.filter((event) => event.type === 'http' && !event.success).length,
+            errors: counted.filter((event) => event.type === 'error').length,
+            failedRequests: counted.filter((event) => event.type === 'http' && !event.success).length,
             affectedUsers: affectedUsers.size,
             issues: issues.length
           }
@@ -178,7 +185,7 @@ export function createMemoryStore(): Store {
       }
       const eventType = issue.errorType === 'http' ? 'http' : 'error';
       const events = state.events
-        .filter((event) => event.type === eventType && event.appKey === issue.appKey && 'fingerprint' in event && event.fingerprint === issue.fingerprint)
+        .filter((event) => !event.diagnosticOnly && event.type === eventType && event.appKey === issue.appKey && 'fingerprint' in event && event.fingerprint === issue.fingerprint)
         .filter((event) => (platform ? event.platform === platform : true))
         .filter((event) => matchesTimeRange(event.timestamp, startTime, endTime))
         .sort((left, right) => right.timestamp - left.timestamp)
@@ -481,6 +488,6 @@ function applyRecurrenceStatus(issue: IssueSummary, release?: string): void {
 }
 
 
-function filterEvents(events: HealthGuardEvent[], appKey?: string, platform?: string): HealthGuardEvent[] {
+function filterEvents(events: StoredEvent[], appKey?: string, platform?: string): StoredEvent[] {
   return events.filter((event) => (appKey ? event.appKey === appKey : true)).filter((event) => (platform ? event.platform === platform : true));
 }

@@ -8,6 +8,7 @@ import { networkTargetOrigin } from './network-diagnostics';
 
 export const networkDiagnosticSchema = z.object({
   version: z.literal(1),
+  sampledAt: z.number().int().optional().catch(0),
   category: z.enum(['offline', 'dns', 'connect', 'tls', 'timeout', 'cancelled', 'http', 'unknown']),
   targetOrigin: z.string().max(256).transform((value) => networkTargetOrigin(value)).optional(),
   networkAvailability: z.enum(['available', 'unavailable']),
