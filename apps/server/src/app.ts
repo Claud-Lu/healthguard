@@ -1,3 +1,4 @@
+import { ingestAccess } from './ingest-access';
 import { registerDeviceRoutes } from './device-routes';
 import { registerArchiveRoutes } from './archive-routes';
 import { registerProjectRoutes } from './project-routes';
@@ -13,6 +14,7 @@ import { parseEventBatch, type EventBatch } from '@health-guard/core';
 import type { AppType, IssueQuery, IssueStatusFilter, RepairTaskAgent, RepairTaskStatus, Store, UserRecord } from './store';
 
 export function createServerApp(store: Store, options?: { corsOrigin?: string | boolean; agentToken?: string; encryptionKey?: string; sendMail?: SendMail; notificationWorker?: boolean }): FastifyInstance {
+  const authorizeIngest = ingestAccess(process.env.HEALTHGUARD_INGEST_KEY_HASHES);
   const app = Fastify({
     logger: { level: process.env.LOG_LEVEL ?? 'info' }
   });
@@ -154,6 +156,9 @@ export function createServerApp(store: Store, options?: { corsOrigin?: string | 
       });
     }
 
+    if (!authorizeIngest(batch.appKey, request.headers['x-healthguard-ingest-key'])) {
+      return reply.status(403).send({ message: 'Ingestion denied' });
+    }
     await store.ingestEvents(batch.events, receivedAt);
 
     return reply.status(202).send({

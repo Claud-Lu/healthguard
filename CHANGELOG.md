@@ -5,6 +5,11 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## Collector — 2027-01-01
+
+- 新增按项目启用的服务端上报密钥。项目标识和历史关联保持不变，未配置的项目沿用现有协议。
+- 仅更新接收配置且已完成历史回填时，可跳过启动时的 HTTP 问题重算。默认仍执行回填。
+
 ## JavaScript SDK 0.4.0 — 2026-10-30
 
 ### 浏览器异常诊断归入 Web SDK

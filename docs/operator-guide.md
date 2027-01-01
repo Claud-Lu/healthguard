@@ -80,6 +80,25 @@ createHealthGuardClient({
 
 Do not hard-code private company domains, internal IPs, business project names, personal paths, accounts, tokens, or passwords in the open-source HealthGuard repository. Put deployment-specific values in the consuming application environment or private deployment configuration.
 
+## Require a server-side ingestion key
+
+For projects behind a trusted relay, generate a separate random 32-byte secret encoded as
+64 lowercase hexadecimal characters. Send that text in the `X-HealthGuard-Ingest-Key`
+header from the relay over TLS or loopback. Never ship it in an SDK, browser, URL or log.
+Keep the existing appKey on the batch and each event. Overwrite client-supplied values.
+
+Set `HEALTHGUARD_INGEST_KEY_HASHES` on the Collector to a JSON object mapping each
+protected appKey to the lowercase SHA-256 hex digest of the **ASCII header text**
+(without a newline). Omit the variable for legacy deployments. Invalid or empty maps
+prevent startup. Unlisted projects retain their previous behavior. Deploy the relay
+first, then restart the Collector. Verify a valid batch returns 202 and missing or
+incorrect secrets return 403. Protect the configuration file and require it at startup.
+For later rotations replace the digest and the relay secret in a coordinated cutover.
+
+On existing installations with completed HTTP backfill, a configuration-only restart
+may set `HEALTHGUARD_SKIP_HTTP_BACKFILL=true` to avoid recomputing HTTP issue snapshots.
+Leave this unset for migrations or when a historical backfill is needed.
+
 ## Validate An Integration
 
 1. Open the monitored application.

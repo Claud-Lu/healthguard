@@ -27,7 +27,8 @@ export async function createPostgresStore(options: PostgresStoreOptions): Promis
   await pool.query('ALTER TABLE issues ADD COLUMN IF NOT EXISTS repair_record JSONB');
   await pool.query('ALTER TABLE issues ADD COLUMN IF NOT EXISTS archive_record JSONB');
   await ensureNotificationSchema(pool);
-  await backfillFailedHttpIssues(pool);
+  // Configuration-only restarts can preserve existing HTTP issue snapshots verbatim.
+  if (process.env.HEALTHGUARD_SKIP_HTTP_BACKFILL !== 'true') await backfillFailedHttpIssues(pool);
 
   return {
     notifications: createPostgresNotifications(pool),
