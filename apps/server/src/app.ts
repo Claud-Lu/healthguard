@@ -1,3 +1,4 @@
+import { clients, type Client } from './store/client-report';
 import { ingestAccess } from './ingest-access';
 import { registerDeviceRoutes } from './device-routes';
 import { registerArchiveRoutes } from './archive-routes';
@@ -206,6 +207,32 @@ export function createServerApp(store: Store, options?: { corsOrigin?: string | 
     const appKeys = raw ? raw.split(',').filter(Boolean) : [];
     const apps = await store.getAppsOverview(appKeys);
     return { apps };
+  });
+
+  app.get<{ Querystring: IssueQuerystring & { offsetMinutes?: string } }>('/api/client-report', async (request, reply) => {
+    const user = await authenticate(store, request.headers.authorization);
+    if (!user) return reply.status(401).send({ message: 'Unauthorized' });
+    const parsed = parseIssueQuery(request.query);
+    const { appKey, client } = request.query;
+    const offset = Number(request.query.offsetMinutes ?? 0);
+    if (!parsed.valid || !appKey || typeof appKey !== 'string' || (request.query.platform && request.query.platform !== 'web')
+        || !Number.isInteger(offset) || Math.abs(offset) > 840) {
+      return reply.status(400).send({ message: 'Invalid client filter' });
+    }
+    if (!await userOwnsAppKey(store, user.id, appKey)) return reply.status(404).send({ message: 'Project not found' });
+    const q = parsed.query;
+    const day = 86400000;
+    const shift = offset * 60000;
+    const last = Math.floor(((q.endTime ?? Date.now()) - shift) / day) * day + shift;
+    const days = Array.from({ length: 7 }, (_, i) => last - (6 - i) * day);
+    // The unfiltered list retains archived/lifetime evidence even after raw samples expire.
+    const listed = client ? [] : await store.listIssues(q);
+    const data = await store.getClientReport({ ...q, appKey, client, days }, listed.map(i => i.id));
+    const totals = client ? { ...data.stats[client], issues: data.issueCount } : await store.getOverview(q);
+    const issues = (client ? data.issues : listed).map(issue => ({
+      ...issue, samples: data.groups.get(issue.id) ?? []
+    }));
+    return { totals, issues, clients: data.stats, days };
   });
 
   registerArchiveRoutes(app, store);
@@ -526,13 +553,15 @@ export function createServerApp(store: Store, options?: { corsOrigin?: string | 
       issueQuery.query.platform,
       undefined,
       issueQuery.query.startTime,
-      issueQuery.query.endTime
+      issueQuery.query.endTime,
+      request.query.client
     );
 
     if (!detail.issue) {
       return reply.status(404).send({ message: 'Issue not found' });
     }
 
+    if (request.query.client && !detail.events.length) return reply.status(404).send({ message: 'No events for client' });
     const visible = await userCanAccessAppKey(store, user.id, detail.issue.appKey);
     if (!visible) {
       return reply.status(404).send({ message: 'Issue not found' });
@@ -585,6 +614,7 @@ function createId(prefix: string): string {
 type AuthErrorCode = 'INVALID_EMAIL' | 'PASSWORD_TOO_SHORT' | 'EMAIL_ALREADY_REGISTERED' | 'INVALID_CREDENTIALS';
 
 interface IssueQuerystring {
+  client?: Client;
   appKey?: string;
   platform?: string;
   status?: string;
@@ -659,6 +689,9 @@ function authError(code: AuthErrorCode): { code: AuthErrorCode; message: string 
 }
 
 function parseIssueQuery(query: IssueQuerystring): { valid: true; query: IssueQuery } | { valid: false; message: string } {
+  if (query.client !== undefined && !clients.includes(query.client)) {
+    return { valid: false, message: 'Unsupported client' };
+  }
   const status = query.status ?? 'open';
   if (!isIssueStatus(status)) {
     return { valid: false, message: 'Unsupported issue status' };

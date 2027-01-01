@@ -1,3 +1,4 @@
+import type { ClientSample } from './components/ClientReport';
 import { reactive, computed } from 'vue';
 import { defaultLocaleFromTimeZone, getMessages, type Locale } from './i18n';
 import { apiUrl, requestJson, friendlyErrorMessage } from './api';
@@ -28,6 +29,7 @@ export interface IssueRepairRecord {
 }
 
 export interface IssueSummary {
+  samples?: ClientSample[];
   id: string;
   appKey: string;
   fingerprint: string;

@@ -5,6 +5,11 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## Dashboard / Collector — 2027-01-02
+
+- Web 项目可按网页版、Mac、Windows 查看异常次数、七日趋势和版本，未知桌面系统单列。跨端同一问题共享归档和修复状态。
+- 客户端筛选先匹配留存事件，再计算次数和返回最近样本。修复直接打开项目详情时登录信息尚未恢复导致的跳转。
+
 ## Collector — 2027-01-01
 
 - 新增按项目启用的服务端上报密钥。项目标识和历史关联保持不变，未配置的项目沿用现有协议。

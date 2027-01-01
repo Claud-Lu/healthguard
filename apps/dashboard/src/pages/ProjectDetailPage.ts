@@ -1,3 +1,4 @@
+import { clientPanel, clientTags, eventLabel, type ClientReport, type ClientFilter } from '../components/ClientReport';
 import DevicePanel from '../components/DevicePanel';
 import { deviceContextLines } from '@health-guard/core';
 import { eventTimelineRows, eventTimingNote } from '../event-timeline';
@@ -10,7 +11,7 @@ import { renderNetworkDiagnostic } from '../network-diagnostic';
 import { networkDiagnosticLines } from '@health-guard/core';
 import { computed, h, nextTick, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { store, messages, loadApps } from '../globalStore';
+import { store, messages, loadApps, loadProfile } from '../globalStore';
 import { apiUrl, formatTime, requestJson } from '../api';
 import { matchesIssueFilters, repairLabels } from '../repair-progress';
 import { extractPathname } from '@health-guard/core';
@@ -37,6 +38,8 @@ export default {
     const displayTitles = ref<Record<string, string>>({});
     const selectedIssue = ref<IssueDetailResponse | null>(null);
     const selectedPlatform = ref('');
+    const selectedClient = ref<ClientFilter>('');
+    const report = ref<ClientReport | null>(null);
     const searchQuery = ref('');
     const selectedMetricFilter = ref<'all' | 'error' | 'http'>('all');
     const issueStatus = ref<IssueStatus>('open');
@@ -52,6 +55,8 @@ export default {
 
     const selectedApp = computed(() => store.apps.find((item) => item.appKey === appKey.value) ?? null);
 
+    const supportsClients = computed(() => selectedApp.value?.type === 'web' && (!selectedPlatform.value || selectedPlatform.value === 'web'));
+
     const sdkSnippet = computed(() => {
       const endpoint = new URL(apiUrl('/events/batch'), window.location.href).href;
       return sdkIntegrationSnippet(selectedApp.value?.type ?? 'web', appKey.value, endpoint);
@@ -59,27 +64,33 @@ export default {
 
     watch(() => route.params.appKey, (newKey) => {
       appKey.value = String(newKey);
+      selectedClient.value = '';
+      report.value = null;
+      issues.value = [];
       displayTitles.value = {};
       closeIssue();
       searchQuery.value = '';
       void loadProjectData();
     });
 
-    watch([selectedPlatform, issueStatus, timePreset, customStartDate, customEndDate], () => {
+    watch(selectedPlatform, () => { selectedClient.value = ''; report.value = null; });
+    watch([selectedPlatform, selectedClient, issueStatus, timePreset, customStartDate, customEndDate], () => {
       closeIssue();
+      displayTitles.value = {};
+      issues.value = [];
+      overview.value = { events: 0, errors: 0, failedRequests: 0, affectedUsers: 0, issues: 0 };
       void loadProjectData();
     });
 
     watch([searchQuery, selectedMetricFilter], () => closeIssue());
 
-    onMounted(() => {
-      void loadApps().then(() => {
-        if (!selectedApp.value) {
-          void router.push('/projects');
-          return;
-        }
-        void loadProjectData();
-      });
+    onMounted(async () => {
+      // A direct link may mount before the session has been restored.
+      if (!store.user) await loadProfile();
+      if (!store.token) return void router.push('/login');
+      await loadApps();
+      if (!selectedApp.value) return void router.push('/projects');
+      void loadProjectData();
     });
 
     let projectRequest = 0;
@@ -87,19 +98,37 @@ export default {
       if (!store.token || !appKey.value) return;
       const request = ++projectRequest;
       ++deviceRefresh.value;
+      store.errorMessage = '';
       const query = buildIssueQuery();
       try {
-        const [overviewResponse, issueResponse] = await Promise.all([
-          requestJson<{ totals: OverviewTotals }>(apiUrl(`/overview?${query}`), undefined, store.token),
-          requestJson<{ issues: IssueSummary[] }>(apiUrl(`/issues?${query}`), undefined, store.token)
-        ]);
-        if (request !== projectRequest) return;
-        overview.value = overviewResponse.totals;
-        issues.value = issueResponse.issues;
+        if (supportsClients.value) {
+          const result = await requestJson<ClientReport>(apiUrl(`/client-report?${query}&offsetMinutes=${new Date().getTimezoneOffset()}`), undefined, store.token);
+          if (request !== projectRequest) return;
+          report.value = result;
+          overview.value = result.totals;
+          issues.value = result.issues;
+        } else {
+          const [overviewResponse, issueResponse] = await Promise.all([
+            requestJson<{ totals: OverviewTotals }>(apiUrl(`/overview?${query}`), undefined, store.token),
+            requestJson<{ issues: IssueSummary[] }>(apiUrl(`/issues?${query}`), undefined, store.token)
+          ]);
+          if (request !== projectRequest) return;
+          report.value = null;
+          overview.value = overviewResponse.totals;
+          issues.value = issueResponse.issues;
+        }
+        if (selectedIssue.value) {
+          const latest = issues.value.find(item => item.id === selectedIssue.value?.issue.id);
+          if (latest) selectedIssue.value.issue = latest;
+        }
         if (selectedIssue.value && !issues.value.some((issue) => issue.id === selectedIssue.value?.issue.id)) {
           closeIssue();
         }
       } catch (error) {
+        if (request !== projectRequest) return;
+        issues.value = [];
+        overview.value = { events:0, errors:0, failedRequests:0, affectedUsers:0, issues:0 };
+        closeIssue();
         store.errorMessage = (error as Error).message;
       }
     }
@@ -122,7 +151,7 @@ export default {
       try {
         const detail = await requestJson<IssueDetailResponse>(apiUrl(`/issues/${encodeURIComponent(issue.id)}?${buildIssueQuery(false)}`), undefined, store.token);
         if (request !== detailRequest || project !== appKey.value) return;
-        selectedIssue.value = detail;
+        selectedIssue.value = { ...detail, issue: issues.value.find(i => i.id === issue.id) ?? detail.issue };
         displayTitles.value[issue.id] = issueDisplayTitle(detail.issue, detail.events);
         void nextTick(() => {
           if (window.matchMedia('(max-width: 980px)').matches) document.getElementById('issue-detail-panel')?.scrollIntoView({ block: 'start' });
@@ -161,6 +190,7 @@ export default {
     function buildIssueQuery(includeAppKey = true): string {
       const params: string[] = [];
       if (includeAppKey) params.push(`appKey=${encodeURIComponent(appKey.value)}`);
+      if (selectedClient.value && supportsClients.value) params.push('client=' + selectedClient.value);
       if (selectedPlatform.value) params.push(`platform=${encodeURIComponent(selectedPlatform.value)}`);
       params.push(`status=${encodeURIComponent(issueStatus.value)}`);
       const range = deviceTimeRange.value;
@@ -229,7 +259,7 @@ export default {
         h('div', { class: 'event-context-row' }, [
           getEventPage(evt, context) ? h('span', { class: 'context-tag' }, `Page: ${String(getEventPage(evt, context))}`) : null,
           getEventScene(evt, context) ? h('span', { class: 'context-tag' }, `Scene: ${String(getEventScene(evt, context))}`) : null,
-          evt.platform ? h('span', { class: 'context-tag' }, `Platform: ${String(evt.platform)}`) : null
+          evt.platform ? h('span', { class: 'context-tag' }, eventLabel(evt, store.locale === 'zh-CN')) : null
         ]),
         evt.filename ? h('p', { class: 'event-meta' }, `${String(evt.filename)}:${String(evt.lineno ?? '-')}:${String(evt.colno ?? '-')}`) : null,
         evt.stack ? h('pre', { class: 'event-stack' }, String(evt.stack)) : null,
@@ -304,7 +334,7 @@ export default {
         h('div', { class: 'event-context-row' }, [
           getEventPage(evt, context) ? h('span', { class: 'context-tag' }, `Page: ${String(getEventPage(evt, context))}`) : null,
           getEventScene(evt, context) ? h('span', { class: 'context-tag' }, `Scene: ${String(getEventScene(evt, context))}`) : null,
-          evt.platform ? h('span', { class: 'context-tag' }, `Platform: ${String(evt.platform)}`) : null
+          evt.platform ? h('span', { class: 'context-tag' }, eventLabel(evt, store.locale === 'zh-CN')) : null
         ]),
         h('div', { class: 'event-meta-row' }, [
           h('span', `Duration: ${String(evt.duration ?? '-')}ms`),
@@ -420,7 +450,7 @@ export default {
         const page = getEventPage(evt, context);
         const scene = getEventScene(evt, context);
         lines.push(`### 事件 ${i + 1}`);
-        lines.push(`- **平台:** ${String(evt.platform ?? '-')}`);
+        lines.push(`- **平台:** ${eventLabel(evt, true)}`);
         lines.push(...eventTimelineRows(evt, 'zh-CN', formatTime).map(row => `- **${row.label}:** ${row.value}`));
         lines.push(`- **时间说明:** ${eventTimingNote('zh-CN')}`);
 
@@ -619,6 +649,9 @@ export default {
           ]),
           ]),
 
+          supportsClients.value && report.value
+            ? clientPanel(report.value, selectedClient.value, store.locale === 'zh-CN', id => { selectedClient.value = id; }, deviceTimeRange.value.start)
+            : null,
           h('section', { class: 'metrics' }, [
             metricCard(t.events, overview.value.events),
             metricCard(t.errors, overview.value.errors, 'error'),
@@ -627,7 +660,7 @@ export default {
             metricCard(t.issues, overview.value.issues)
           ]),
 
-          h(DevicePanel, { key: appKey.value, appKey: appKey.value, platform: selectedPlatform.value, start: deviceTimeRange.value.start, end: deviceTimeRange.value.end, refresh: deviceRefresh.value }),
+          selectedClient.value ? null : h(DevicePanel, { key: appKey.value, appKey: appKey.value, platform: selectedPlatform.value, start: deviceTimeRange.value.start, end: deviceTimeRange.value.end, refresh: deviceRefresh.value }),
 
           h('section', { class: selectedIssue.value ? 'grid issue-workspace has-selection' : 'grid issue-workspace no-selection' }, [
             h('div', { class: 'panel issue-list-panel' }, [
@@ -668,9 +701,10 @@ export default {
                               h('strong', { title: displayTitles.value[issue.id] ?? issue.message }, displayTitles.value[issue.id] ?? issue.message),
                               h('div', { class: 'issue-row-meta' }, [
                                 h('span', `${issue.errorType} / ${issue.eventCount} ${t.events}`),
+                                clientTags(issue.samples, store.locale === 'zh-CN'),
                                 h('div', { class: 'issue-row-meta-secondary' }, [
                                   issue.archived && issue.archivedAt ? h('span', { class: 'issue-archived-at' }, `${t.archivedAt} ${formatTime(issue.archivedAt)}`) : null,
-                                  Object.keys(issue.platformDistribution).length > 0
+                                  !issue.samples?.length && Object.keys(issue.platformDistribution).length > 0
                                     ? h(
                                         'div',
                                         { class: 'platform-tags' },
@@ -703,11 +737,12 @@ export default {
                       h('h3', issueDisplayTitle(issue, selectedIssue.value!.events)),
                       h('div', { class: 'detail-info-bar' }, [
                         h('span', { class: issue.errorType === 'http' || issue.errorType === 'request' ? 'badge-http' : 'badge-error' }, issue.errorType.toUpperCase()),
+                        clientTags(issue.samples, store.locale === 'zh-CN'),
                         issue.archived ? h('span', { class: 'badge-archived' }, t.archivedIssues) : null,
                         h('span', `${t.firstSeen} ${formatTime(issue.firstSeenAt)}`),
                         h('span', `${t.lastSeen} ${formatTime(issue.lastSeenAt)}`),
                         issue.archived && issue.archivedAt ? h('span', `${t.archivedAt} ${formatTime(issue.archivedAt)}`) : null,
-                        Object.keys(issue.platformDistribution).length > 0
+                        !issue.samples?.length && Object.keys(issue.platformDistribution).length > 0
                           ? h(
                               'div',
                               { class: 'platform-tags' },

@@ -1,3 +1,4 @@
+import { clientSql, postgresReport, scopedIssue, type Client } from './client-report';
 import { isOfflineRequest } from './offline';
 import { deviceEventSql } from './devices';
 import { deviceShortCode, type DeviceSummary } from '@health-guard/core';
@@ -236,6 +237,8 @@ export async function createPostgresStore(options: PostgresStoreOptions): Promis
       }
     },
 
+    async getClientReport(query, listed) { return postgresReport(pool, query, listed, rowToIssue); },
+
     async listIssues(query: IssueQuery = {}): Promise<IssueSummary[]> {
       const {
         appKey,
@@ -412,7 +415,7 @@ export async function createPostgresStore(options: PostgresStoreOptions): Promis
       }));
     },
 
-    async getIssueDetail(id: string, platform?: string, eventLimit = 50, startTime?: number, endTime?: number): Promise<IssueDetail> {
+    async getIssueDetail(id: string, platform?: string, eventLimit = 50, startTime?: number, endTime?: number, client?: Client): Promise<IssueDetail> {
       const issueResult = await pool.query('SELECT * FROM issues WHERE id = $1', [id]);
       if (issueResult.rows.length === 0) {
         return { issue: null, events: [] };
@@ -421,7 +424,10 @@ export async function createPostgresStore(options: PostgresStoreOptions): Promis
       const issue = rowToIssue(issueResult.rows[0]);
       const eventType = issue.errorType === 'http' ? 'http' : 'error';
 
-      let sql = 'SELECT payload, received_at FROM events WHERE type = $1 AND app_key = $2 AND payload->>\'fingerprint\' = $3';
+      const fields = client ? `payload, received_at, count(*) OVER ()::int AS n,
+        min(timestamp) OVER () AS earliest, first_value(release) OVER (ORDER BY timestamp, event_id) AS first_version`
+        : 'payload, received_at';
+      let sql = 'SELECT ' + fields + ' FROM events WHERE type = $1 AND app_key = $2 AND payload->>\'fingerprint\' = $3';
       const params: (string | number)[] = [eventType, issue.appKey, issue.fingerprint];
 
       if (platform) {
@@ -429,15 +435,24 @@ export async function createPostgresStore(options: PostgresStoreOptions): Promis
         params.push(platform);
       }
 
+      if (client) {
+        sql += ` AND (${clientSql}) = $${params.length + 1}`;
+        params.push(client);
+      }
       addTimeRangeConditionsToSql();
 
-      sql += ` ORDER BY timestamp DESC LIMIT $${params.length + 1}`;
+      sql += ` ORDER BY timestamp DESC${client ? ', event_id DESC' : ''} LIMIT $${params.length + 1}`;
       params.push(eventLimit);
 
       const eventResult = await pool.query(sql, params);
       const events = eventResult.rows.map((row) => ({ ...parsePayload(row.payload), receivedAt: row.received_at == null ? null : Number(row.received_at) }));
 
-      return { issue, events };
+      const firstRow = eventResult.rows[0];
+      const summary = client && firstRow ? scopedIssue(issue, {
+        client, count: firstRow.n, first: Number(firstRow.earliest), last: events[0].timestamp,
+        firstRelease: firstRow.first_version, release: events[0].release ?? null
+      }) : issue;
+      return { issue: summary, events };
 
       function addTimeRangeConditionsToSql(): void {
         if (startTime !== undefined) {

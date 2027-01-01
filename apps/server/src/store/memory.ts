@@ -1,3 +1,4 @@
+import { clientOf, memoryReport, scopedIssue, type Client } from './client-report';
 import { isOfflineRequest } from './offline';
 import { summarizeDevices, matchesDeviceEvent } from './devices';
 import { deviceGrouping } from '@health-guard/core';
@@ -116,6 +117,8 @@ export function createMemoryStore(): Store {
       }
     },
 
+    async getClientReport(query, listed) { return memoryReport(state.events, state.issues, query, listed); },
+
     async listIssues(query: IssueQuery = {}): Promise<IssueSummary[]> {
       const {
         appKey,
@@ -178,7 +181,7 @@ export function createMemoryStore(): Store {
       });
     },
 
-    async getIssueDetail(id: string, platform?: string, eventLimit = 50, startTime?: number, endTime?: number): Promise<IssueDetail> {
+    async getIssueDetail(id: string, platform?: string, eventLimit = 50, startTime?: number, endTime?: number, client?: Client): Promise<IssueDetail> {
       const issue = state.issues.get(id) ?? null;
       if (!issue) {
         return { issue: null, events: [] };
@@ -188,10 +191,14 @@ export function createMemoryStore(): Store {
         .filter((event) => !event.diagnosticOnly && event.type === eventType && event.appKey === issue.appKey && 'fingerprint' in event && event.fingerprint === issue.fingerprint)
         .filter((event) => (platform ? event.platform === platform : true))
         .filter((event) => matchesTimeRange(event.timestamp, startTime, endTime))
-        .sort((left, right) => right.timestamp - left.timestamp)
-        .slice(0, eventLimit);
-
-      return { issue, events };
+        .filter((event) => !client || clientOf(event) === client)
+        .sort((left, right) => right.timestamp - left.timestamp || right.eventId.localeCompare(left.eventId));
+      const last = events[0], first = events[events.length - 1];
+      const summary = client && last ? scopedIssue(issue, {
+        client, count: events.length, first: first.timestamp, last: last.timestamp,
+        firstRelease: first.release ?? null, release: last.release ?? null
+      }) : issue;
+      return { issue: summary, events: events.slice(0, eventLimit) };
     },
 
     async archiveIssue(id: string, archivedAt: number, note = ''): Promise<IssueSummary | null> {

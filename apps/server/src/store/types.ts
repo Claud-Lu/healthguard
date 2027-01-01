@@ -1,3 +1,4 @@
+import type { Client, ClientQuery, ClientData } from './client-report';
 import type { DeviceList, ErrorEvent, HealthGuardEvent } from '@health-guard/core';
 import type { NotificationStore } from '../notifications/types';
 
@@ -162,10 +163,11 @@ export interface Store {
   listAppsByUser(userId: string): Promise<AppRecord[]>;
 
   ingestEvents(events: HealthGuardEvent[], receivedAt?: number): Promise<void>;
+  getClientReport(query: ClientQuery, listed: string[]): Promise<ClientData>;
   listIssues(query?: IssueQuery): Promise<IssueSummary[]>;
   getOverview(query?: IssueQuery): Promise<OverviewTotals>;
   getAppsOverview(appKeys: string[]): Promise<Array<{ appKey: string; totals: OverviewTotals }>>;
-  getIssueDetail(id: string, platform?: string, eventLimit?: number, startTime?: number, endTime?: number): Promise<IssueDetail>;
+  getIssueDetail(id: string, platform?: string, eventLimit?: number, startTime?: number, endTime?: number, client?: Client): Promise<IssueDetail>;
   archiveIssue(id: string, archivedAt: number, note?: string): Promise<IssueSummary | null>;
   reopenIssue(id: string): Promise<IssueSummary | null>;
   markIssueFixed(id: string, fixedInRelease: string): Promise<IssueSummary | null>;
