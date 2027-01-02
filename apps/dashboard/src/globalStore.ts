@@ -46,6 +46,7 @@ export interface IssueSummary {
   repair?: IssueRepairRecord | null;
   status: IssueLifecycleStatus;
   platformDistribution: Record<string, number>;
+  historical?: boolean;
   archived: boolean;
   archivedAt: number | null;
   archiveRecord?: { note: string; archivedAt: number } | null;

@@ -1,4 +1,5 @@
-import { clientOf, memoryReport, scopedIssue, type Client } from './client-report';
+import { occurrenceMatches, snapshot, summaryFor } from './scope';
+import { clientOf, memoryReport, type Client } from './client-report';
 import { isOfflineRequest } from './offline';
 import { summarizeDevices, matchesDeviceEvent } from './devices';
 import { deviceGrouping } from '@health-guard/core';
@@ -99,6 +100,7 @@ export function createMemoryStore(): Store {
           payload = { ...event, receivedAt, fingerprint: createHttpFingerprint(event) };
         }
 
+        delete payload.__hgOrdinal;
         state.events.push(payload);
 
         const issueId = 'fingerprint' in payload ? `${payload.appKey}:${payload.fingerprint}` : '';
@@ -112,6 +114,7 @@ export function createMemoryStore(): Store {
           aggregateHttpIssue(state, payload as HttpEvent & { fingerprint: string });
         }
         const after = state.issues.get(issueId);
+        if (after?.archiveRecord?.history) payload.__hgOrdinal = after.eventCount;
         const app = state.apps.find(a => a.appKey === event.appKey);
         if (app && after) await queueIssueAlert(notifications, app, await notifications.getRule(app.appKey), before, after, payload);
       }
@@ -120,68 +123,49 @@ export function createMemoryStore(): Store {
     async getClientReport(query, listed) { return memoryReport(state.events, state.issues, query, listed); },
 
     async listIssues(query: IssueQuery = {}): Promise<IssueSummary[]> {
-      const {
-        appKey,
-        platform,
-        status = 'open',
-        startTime,
-        endTime,
-        limit = 100,
-        offset = 0
-      } = query;
-      return Array.from(state.issues.values())
-        .filter((issue) => (appKey ? issue.appKey === appKey : true))
-        .filter((issue) => (platform ? (issue.platformDistribution[platform] ?? 0) > 0 : true))
-        .filter((issue) => matchesIssueStatus(issue, status))
-        .filter((issue) => matchesTimeRange(issue.lastSeenAt, startTime, endTime))
-        .sort((left, right) => right.lastSeenAt - left.lastSeenAt)
-        .slice(offset, offset + limit);
+      const { appKey, platform, status = 'open', startTime, endTime, limit = 100, offset = 0 } = query;
+      let rows: IssueSummary[];
+      if (platform || startTime !== undefined || endTime !== undefined) {
+        const groups = new Map<string, StoredEvent[]>();
+        for (const e of filterEvents(state.events, appKey, platform)) {
+          if (!matchesTimeRange(e.timestamp, startTime, endTime) || !matchesFailure(e,status,state.issues)) continue;
+          const id = e.appKey + ':' + ('fingerprint' in e ? e.fingerprint : '');
+          if (!state.issues.has(id)) continue;
+          if (!groups.has(id)) groups.set(id, []);
+          groups.get(id)!.push(e);
+        }
+        rows = Array.from(groups, ([id, events]) => sampleSummary(summaryFor(state.issues.get(id)!, status), events));
+      } else {
+        rows = Array.from(state.issues.values()).filter(i => !appKey || i.appKey === appKey)
+          .filter(i => status === 'all' || (status === 'archived' ? i.archived || i.archiveRecord?.history : !i.archived))
+          .map(i => summaryFor(i,status));
+      }
+      return rows.sort((a,b) => b.lastSeenAt - a.lastSeenAt || a.id.localeCompare(b.id)).slice(offset, offset + limit);
     },
 
     async getOverview(query: IssueQuery = {}): Promise<OverviewTotals> {
       const { appKey, platform, status = 'open', startTime, endTime } = query;
       const events = filterEvents(state.events, appKey, platform);
-      const issues = Array.from(state.issues.values())
-        .filter((issue) => (appKey ? issue.appKey === appKey : true))
-        .filter((issue) => (platform ? (issue.platformDistribution[platform] ?? 0) > 0 : true))
-        .filter((issue) => matchesIssueStatus(issue, status))
-        .filter((issue) => matchesTimeRange(issue.lastSeenAt, startTime, endTime));
+      const issues = await this.listIssues({ ...query, limit: Number.MAX_SAFE_INTEGER, offset: 0 });
       const rangedEvents = events.filter((event) => matchesTimeRange(event.timestamp, startTime, endTime));
       const counted = rangedEvents.filter(e => !e.diagnosticOnly);
       const affectedUsers = new Set(counted.map((event) => event.userId ?? event.anonymousId));
 
+      const failures = counted.filter(e => matchesFailure(e,status,state.issues));
       return {
         events: rangedEvents.length,
-        errors: counted.filter((event) => event.type === 'error').length,
-        failedRequests: counted.filter((event) => event.type === 'http' && !event.success).length,
+        errors: failures.filter((event) => event.type === 'error').length,
+        failedRequests: failures.filter((event) => event.type === 'http' && !event.success).length,
         affectedUsers: affectedUsers.size,
         issues: issues.length
       };
     },
 
-    async getAppsOverview(appKeys: string[]): Promise<Array<{ appKey: string; totals: OverviewTotals }>> {
-      if (appKeys.length === 0) return [];
-
-      return appKeys.map((appKey) => {
-        const events = filterEvents(state.events, appKey);
-        const issues = Array.from(state.issues.values()).filter((issue) => issue.appKey === appKey).filter((issue) => !issue.archived);
-        const counted = events.filter(e => !e.diagnosticOnly);
-        const affectedUsers = new Set(counted.map((event) => event.userId ?? event.anonymousId));
-
-        return {
-          appKey,
-          totals: {
-            events: events.length,
-            errors: counted.filter((event) => event.type === 'error').length,
-            failedRequests: counted.filter((event) => event.type === 'http' && !event.success).length,
-            affectedUsers: affectedUsers.size,
-            issues: issues.length
-          }
-        };
-      });
+    async getAppsOverview(appKeys, status = 'open') {
+      return Promise.all(appKeys.map(async appKey => ({ appKey, totals: await this.getOverview({ appKey, status }) })));
     },
 
-    async getIssueDetail(id: string, platform?: string, eventLimit = 50, startTime?: number, endTime?: number, client?: Client): Promise<IssueDetail> {
+    async getIssueDetail(id: string, platform?: string, eventLimit = 50, startTime?: number, endTime?: number, client?: Client, status?: IssueQuery['status']): Promise<IssueDetail> {
       const issue = state.issues.get(id) ?? null;
       if (!issue) {
         return { issue: null, events: [] };
@@ -191,13 +175,12 @@ export function createMemoryStore(): Store {
         .filter((event) => !event.diagnosticOnly && event.type === eventType && event.appKey === issue.appKey && 'fingerprint' in event && event.fingerprint === issue.fingerprint)
         .filter((event) => (platform ? event.platform === platform : true))
         .filter((event) => matchesTimeRange(event.timestamp, startTime, endTime))
+        .filter(event => !status || occurrenceMatches(event,issue,status))
         .filter((event) => !client || clientOf(event) === client)
         .sort((left, right) => right.timestamp - left.timestamp || right.eventId.localeCompare(left.eventId));
-      const last = events[0], first = events[events.length - 1];
-      const summary = client && last ? scopedIssue(issue, {
-        client, count: events.length, first: first.timestamp, last: last.timestamp,
-        firstRelease: first.release ?? null, release: last.release ?? null
-      }) : issue;
+      const base = summaryFor(issue,status ?? 'all');
+      const summary = events.length && (client || platform || startTime !== undefined || endTime !== undefined)
+        ? sampleSummary(base,events) : base;
       return { issue: summary, events: events.slice(0, eventLimit) };
     },
 
@@ -205,7 +188,7 @@ export function createMemoryStore(): Store {
       const issue = state.issues.get(id) ?? null;
       if (!issue) return null;
       if (issue.archived) return issue;
-      issue.archiveRecord = { note, archivedAt };
+      issue.archiveRecord = { note, archivedAt, history: issue.archiveRecord?.history };
       issue.archived = true;
       issue.archivedAt = archivedAt;
       issue.status = 'archived';
@@ -391,10 +374,21 @@ export function createMemoryStore(): Store {
   };
 }
 
-function matchesIssueStatus(issue: IssueSummary, status: IssueQuery['status'] = 'open'): boolean {
-  if (status === 'all') return true;
-  if (status === 'archived') return issue.status === 'archived' || issue.archived;
-  return issue.status !== 'archived' && !issue.archived;
+function matchesFailure(e: StoredEvent, status: IssueQuery['status'], issues: Map<string,IssueSummary>) {
+  if (e.diagnosticOnly || !(e.type === 'error' || (e.type === 'http' && !e.success))) return false;
+  return occurrenceMatches(e,issues.get(e.appKey + ':' + e.fingerprint),status);
+}
+
+function sampleSummary(issue: IssueSummary, events: StoredEvent[]): IssueSummary {
+  const platformDistribution: Record<string,number> = {};
+  let first = events[0], last = events[0];
+  for (const e of events) {
+    platformDistribution[e.platform] = (platformDistribution[e.platform] ?? 0) + 1;
+    if (e.timestamp < first.timestamp) first = e;
+    if (e.timestamp > last.timestamp) last = e;
+  }
+  return { ...issue, eventCount: events.length, firstSeenAt: first.timestamp, lastSeenAt: last.timestamp,
+    firstSeenRelease: first.release ?? null, lastSeenRelease: last.release ?? null, platformDistribution };
 }
 
 function matchesTimeRange(timestamp: number, startTime?: number, endTime?: number): boolean {
@@ -408,6 +402,12 @@ function aggregateError(state: MemoryStoreState, event: ErrorEvent): void {
   const existing = state.issues.get(key);
 
   if (existing) {
+    if (existing.archived) {
+      const history = { ...snapshot(existing), next: event.timestamp, nextRelease: event.release ?? null };
+      existing.archiveRecord = { note: existing.archiveRecord?.note ?? '', archivedAt: history.at, history };
+      existing.lastSeenAt = event.timestamp;
+      existing.lastSeenRelease = event.release ?? null;
+    }
     existing.eventCount += 1;
     if (event.timestamp >= existing.lastSeenAt) {
       existing.lastSeenAt = event.timestamp;
@@ -446,6 +446,12 @@ function aggregateHttpIssue(state: MemoryStoreState, event: HttpEvent & { finger
   const message = httpEventSummary(event);
 
   if (existing) {
+    if (existing.archived) {
+      const history = { ...snapshot(existing), next: event.timestamp, nextRelease: event.release ?? null };
+      existing.archiveRecord = { note: existing.archiveRecord?.note ?? '', archivedAt: history.at, history };
+      existing.lastSeenAt = event.timestamp;
+      existing.lastSeenRelease = event.release ?? null;
+    }
     existing.eventCount += 1;
     if (event.timestamp >= existing.lastSeenAt) {
       existing.lastSeenAt = event.timestamp;
@@ -479,8 +485,7 @@ function aggregateHttpIssue(state: MemoryStoreState, event: HttpEvent & { finger
 }
 
 function applyRecurrenceStatus(issue: IssueSummary, release?: string): void {
-  if (issue.archived && issue.archiveRecord) return;
-  if (!issue.fixedInRelease) {
+  if (issue.archived || !issue.fixedInRelease) {
     if (issue.status !== 'repairing') issue.status = 'open';
     issue.archived = false;
     issue.archivedAt = null;

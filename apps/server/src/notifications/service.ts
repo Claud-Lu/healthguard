@@ -31,14 +31,17 @@ export function decryptSecret(value: string, key: Buffer, userId: string): strin
 }
 
 export async function queueIssueAlert(notifications: NotificationStore, app: AppRecord, rule: NotificationRule, before: IssueSummary | null, after: IssueSummary, event: StoredEvent): Promise<void> {
-  const currentReason = alertReason(before, after, rule);
+  if (after.archived) return;
+  const current = { ...after, eventCount: after.eventCount - (after.archiveRecord?.history?.count ?? 0) };
+  const currentReason = alertReason(before, current, rule);
   if (isLocalDevelopmentEvent(event)) {
     // Local events still update shared issues. Preserve first/regression triggers
     // so the next deployed occurrence can alert without relying on a threshold.
     if (currentReason === 'new_issue' || currentReason === 'regression') await notifications.deferLocalTrigger(app.appKey, after.id, currentReason);
     return;
   }
-  const deferred = await notifications.takeLocalTrigger(after.id);
+  const pending = await notifications.takeLocalTrigger(after.id);
+  const deferred = before?.archived ? null : pending;
   const regressionRelease = !after.fixedInRelease || Boolean(event.release && compareRelease(event.release, after.fixedInRelease) >= 0);
   const deferredEnabled = rule.enabled && (deferred === 'new_issue' ? rule.onNewIssue : deferred === 'regression' && rule.onRegression && after.status === 'open' && regressionRelease);
   if (deferred === 'regression' && rule.enabled && rule.onRegression && !regressionRelease) {
@@ -47,7 +50,7 @@ export async function queueIssueAlert(notifications: NotificationStore, app: App
   const reason = deferredEnabled ? deferred : currentReason;
   if (!reason || !rule.recipients.length || !await notifications.getSender(app.ownerUserId)) return;
   const now = Date.now();
-  const { subject, text } = issueAlertContent(app, after, event, reason, process.env.HEALTHGUARD_DASHBOARD_URL, now);
+  const { subject, text } = issueAlertContent(app, current, event, reason, process.env.HEALTHGUARD_DASHBOARD_URL, now);
   await notifications.enqueue({ id: nanoid(), ownerUserId: app.ownerUserId, appKey: app.appKey, issueId: after.id, reason, subject, text, eventTimestamp: event.timestamp, receivedAt: event.receivedAt ?? null, recipients: rule.recipients, status: 'pending', error: null, createdAt: now, updatedAt: now }, rule.cooldownMinutes * 60_000);
 }
 

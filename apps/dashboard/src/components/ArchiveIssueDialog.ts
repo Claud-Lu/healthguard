@@ -9,8 +9,8 @@ export default defineComponent({
   const dialog=ref<HTMLDialogElement|null>(null), input=ref<HTMLTextAreaElement|null>(null);
   const note=ref(''), saving=ref(false), error=ref('');
   const text=()=>store.locale==='zh-CN'
-   ? {title:'是否确认归档？',hint:'归档仅收起此问题，不代表已修复。后续上报仍会计数，保持已归档；需要时可手动恢复。',note:'归档备注（选填）',placeholder:'例如：服务端已修复、重复问题或其他归档原因',cancel:'取消',confirm:'确认归档',saving:'归档中…',failed:'归档失败，请重试。',long:'备注最多 4000 个字符。'}
-   : {title:'Archive this issue?',hint:'Archiving does not mark the issue as fixed. New reports remain counted while the issue stays archived. You can restore it manually.',note:'Archive note (optional)',placeholder:'Server-side fix, duplicate issue, or another reason',cancel:'Cancel',confirm:'Confirm archive',saving:'Archiving…',failed:'Archive failed. Please retry.',long:'The note must be at most 4000 characters.'};
+   ? {title:'是否确认归档？',hint:'归档后，已有次数移入「已归档」。同一问题再次上报时，会自动回到「当前问题」，只计算新增次数。',note:'归档备注（选填）',placeholder:'例如：服务端已修复、重复问题或其他归档原因',cancel:'取消',confirm:'确认归档',saving:'归档中…',failed:'归档失败，请重试。',long:'备注最多 4000 个字符。'}
+   : {title:'Archive this issue?',hint:'Existing occurrences move to Archived. If this issue recurs, it returns to Current with only the new occurrences.',note:'Archive note (optional)',placeholder:'Server-side fix, duplicate issue, or another reason',cancel:'Cancel',confirm:'Confirm archive',saving:'Archiving…',failed:'Archive failed. Please retry.',long:'The note must be at most 4000 characters.'};
   watch(()=>props.issue,async issue=>{
    if(!issue){dialog.value?.close();return;}
    note.value='';error.value='';

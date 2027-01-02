@@ -490,7 +490,7 @@ describe('collector api', () => {
     await app.close();
   });
 
-  it('archives owned issues, keeps recurrence in history, and supports explicit reopening', async () => {
+  it('archives owned issues, separates recurrence from history, and supports explicit reopening', async () => {
     const store = createMemoryStore();
     const app = createServerApp(store);
 
@@ -584,7 +584,9 @@ describe('collector api', () => {
     });
 
     const stillArchived = await app.inject({ method: 'GET', url: '/api/issues?appKey=demo-app&status=archived', headers });
-    expect(stillArchived.json().issues[0]).toMatchObject({ archived: true, eventCount: 2 });
+    expect(stillArchived.json().issues[0]).toMatchObject({ historical: true, eventCount: 1 });
+    expect((await app.inject({ method: 'GET', url: '/api/issues?appKey=demo-app', headers })).json().issues[0].eventCount).toBe(1);
+    await app.inject({ method: 'PATCH', url: '/api/issues/demo-app%3Ajs%3Aboom/archive', headers });
     await app.inject({ method: 'PATCH', url: '/api/issues/demo-app%3Ajs%3Aboom/reopen', headers });
     const reopenedIssues = await app.inject({ method: 'GET', url: '/api/issues?appKey=demo-app', headers });
     const archivedAfterRecurrence = await app.inject({ method: 'GET', url: '/api/issues?appKey=demo-app&status=archived', headers });
@@ -594,9 +596,9 @@ describe('collector api', () => {
       id: 'demo-app:js:boom',
       archived: false,
       archivedAt: null,
-      eventCount: 2
+      eventCount: 1
     });
-    expect(archivedAfterRecurrence.json().issues).toHaveLength(0);
+    expect(archivedAfterRecurrence.json().issues).toHaveLength(1);
 
     await app.close();
   });

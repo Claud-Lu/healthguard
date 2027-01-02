@@ -89,6 +89,16 @@ describe.skipIf(!databaseUrl)('notification PostgreSQL persistence and concurren
       await restarted.ingestEvents([{ ...event('local-app'), fingerprint: 'local-app', platform: 'uniapp-app', environment: 'development' }]);
       expect((await store.notifications.listJobs('u1', 'demo')).some(job => job.text.includes('Event ID: local-app'))).toBe(false);
       expect((await pool.query('SELECT 1 FROM notification_local_triggers WHERE issue_id = $1', ['demo:local-app'])).rows).toHaveLength(1);
+      await store.notifications.saveRule('demo', { ...await store.notifications.getRule('demo'), onNewIssue: false, onRegression: false, threshold: 2 });
+      const repeat = (id: string) => ({ ...event(id), fingerprint: 'new-cycle' });
+      await store.ingestEvents([repeat('old-cycle')]);
+      await store.archiveIssue('demo:new-cycle', Date.now());
+      await store.ingestEvents([repeat('first-after-archive')]);
+      const alerts = async () => (await store.notifications.listJobs('u1', 'demo')).filter(j => j.issueId === 'demo:new-cycle');
+      expect(await alerts()).toHaveLength(0);
+      await store.ingestEvents([repeat('second-after-archive')]);
+      expect(await alerts()).toHaveLength(1);
+      expect((await alerts())[0].text).toContain('Total count: 2');
       await store.notifications.saveRule('demo', { ...await store.notifications.getRule('demo'), enabled: false });
       expect((await pool.query('SELECT 1 FROM notification_local_triggers WHERE app_key = $1', ['demo'])).rows).toHaveLength(0);
     } finally {

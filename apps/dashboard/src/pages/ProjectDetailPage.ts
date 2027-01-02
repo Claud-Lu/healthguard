@@ -24,7 +24,7 @@ interface IssueDetailResponse {
   events: Array<Record<string, unknown>>;
 }
 
-type IssueStatus = 'open' | 'archived';
+type IssueStatus = 'open' | 'archived' | 'all';
 type TimePreset = 'all' | '1d' | '7d' | '30d' | 'custom';
 
 export default {
@@ -172,7 +172,7 @@ export default {
         await loadProjectData();
         if (action === 'archive' || action === 'reopen') actionFeedback.value = {
           message: store.locale === 'zh-CN'
-            ? action === 'archive' ? '已归档，可在「已归档」中查看。' : '已恢复到当前错误列表。'
+            ? action === 'archive' ? '已归档，可在「已归档」中查看。' : '已恢复到当前问题列表。'
             : action === 'archive' ? 'Archived. View it in Archived issues.' : 'Restored to current issues.',
           error: false
         };
@@ -579,7 +579,12 @@ export default {
                 onClick: () => {
                   issueStatus.value = 'archived';
                 }
-              }, t.archivedIssues)
+              }, t.archivedIssues),
+              h('button', {
+                type: 'button',
+                class: issueStatus.value === 'all' ? 'segment active' : 'segment',
+                onClick: () => { issueStatus.value = 'all'; }
+              }, t.allHistory)
             ]),
             h('label', { class: 'field' }, [
               h('span', t.platform),
@@ -668,7 +673,7 @@ export default {
                 const filteredIssues = issues.value.filter(issue => matchesIssueFilters(issue, searchQuery.value, selectedMetricFilter.value, 'all'));
                 return [
                   h('div', { class: 'panel-head' }, [
-                    h('h2', issueStatus.value === 'archived' ? t.issueHistory : t.issues),
+                    h('h2', issueStatus.value === 'archived' ? t.archivedIssues : issueStatus.value === 'all' ? t.allHistory : t.issues),
                     h('div', { class: 'issue-search' }, [
                       h('input', {
                         type: 'text',
@@ -703,7 +708,7 @@ export default {
                                 h('span', `${issue.errorType} / ${issue.eventCount} ${t.events}`),
                                 clientTags(issue.samples, store.locale === 'zh-CN'),
                                 h('div', { class: 'issue-row-meta-secondary' }, [
-                                  issue.archived && issue.archivedAt ? h('span', { class: 'issue-archived-at' }, `${t.archivedAt} ${formatTime(issue.archivedAt)}`) : null,
+                                  (issue.archived || issue.historical) && issue.archivedAt ? h('span', { class: 'issue-archived-at' }, `${t.archivedAt} ${formatTime(issue.archivedAt)}`) : null,
                                   !issue.samples?.length && Object.keys(issue.platformDistribution).length > 0
                                     ? h(
                                         'div',
@@ -741,7 +746,7 @@ export default {
                         issue.archived ? h('span', { class: 'badge-archived' }, t.archivedIssues) : null,
                         h('span', `${t.firstSeen} ${formatTime(issue.firstSeenAt)}`),
                         h('span', `${t.lastSeen} ${formatTime(issue.lastSeenAt)}`),
-                        issue.archived && issue.archivedAt ? h('span', `${t.archivedAt} ${formatTime(issue.archivedAt)}`) : null,
+                        (issue.archived || issue.historical) && issue.archivedAt ? h('span', `${t.archivedAt} ${formatTime(issue.archivedAt)}`) : null,
                         !issue.samples?.length && Object.keys(issue.platformDistribution).length > 0
                           ? h(
                               'div',
@@ -762,7 +767,9 @@ export default {
                             void copyToClipboard(text);
                           }
                         }, repairText.value.copy),
-                        issue.archived
+                        issue.historical ? h('span', { class: 'badge-archived' },
+                          store.locale === 'zh-CN' ? '已复发，新增次数见「当前问题」' : 'Recurred. See Current for new occurrences.')
+                          : issue.archived
                           ? h('button', {
                               type: 'button',
                               class: 'outline-button detail-action-button',
@@ -781,7 +788,7 @@ export default {
                             }, t.archiveIssue)
                       ]),
                       issue.archiveRecord ? h('section', { class: 'archive-record' }, [
-                        h('h4', store.locale === 'zh-CN' ? issue.archived ? '归档备注' : '上次归档备注' : issue.archived ? 'Archive note' : 'Last archive note'),
+                        h('h4', store.locale === 'zh-CN' ? issue.archived || issue.historical ? '归档备注' : '上次归档备注' : issue.archived || issue.historical ? 'Archive note' : 'Last archive note'),
                         h('p', issue.archiveRecord.note || (store.locale === 'zh-CN' ? '未填写备注' : 'No note provided')),
                         h('small', formatTime(issue.archiveRecord.archivedAt))
                       ]) : null,

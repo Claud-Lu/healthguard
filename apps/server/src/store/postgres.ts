@@ -1,3 +1,4 @@
+import { failureSql, scopeSql, summaryFor } from './scope';
 import { clientSql, postgresReport, scopedIssue, type Client } from './client-report';
 import { isOfflineRequest } from './offline';
 import { deviceEventSql } from './devices';
@@ -194,7 +195,7 @@ export async function createPostgresStore(options: PostgresStoreOptions): Promis
             payload.environment ?? null,
             payload.pageUrl ?? null,
             payload.sdkVersion,
-            JSON.stringify(payload),
+            JSON.stringify({ ...payload, __hgOrdinal: undefined }),
             receivedAt
           );
         }
@@ -209,11 +210,11 @@ export async function createPostgresStore(options: PostgresStoreOptions): Promis
 
         const insertedIds = new Set(inserted.rows.map((row) => String(row.event_id)));
         for (const event of events) {
-          if (!insertedIds.has(event.eventId) || diagnosticIds.has(event.eventId)) continue;
+          if (!insertedIds.delete(event.eventId) || diagnosticIds.has(event.eventId)) continue;
           const alertApp = alertApps.get(event.appKey);
           const fingerprint = event.type === 'error' ? event.fingerprint : event.type === 'http' && !event.success ? createHttpFingerprint(event) : null;
           const issueId = fingerprint ? `${event.appKey}:${fingerprint}` : null;
-          const beforeRows = alertApp && issueId ? await client.query('SELECT * FROM issues WHERE id = $1', [issueId]) : null;
+          const beforeRows = alertApp && issueId ? await client.query('SELECT * FROM issues WHERE id = $1 FOR UPDATE', [issueId]) : null;
           const before = beforeRows?.rows[0] ? rowToIssue(beforeRows.rows[0]) : null;
           if (event.type === 'error') {
             await upsertIssue(client, event as ErrorEvent);
@@ -240,182 +241,69 @@ export async function createPostgresStore(options: PostgresStoreOptions): Promis
     async getClientReport(query, listed) { return postgresReport(pool, query, listed, rowToIssue); },
 
     async listIssues(query: IssueQuery = {}): Promise<IssueSummary[]> {
-      const {
-        appKey,
-        platform,
-        status = 'open',
-        startTime,
-        endTime,
-        limit = 100,
-        offset = 0
-      } = query;
-      let sql = 'SELECT * FROM issues';
-      const params: (string | number)[] = [];
-      const conditions: string[] = [];
-
-      if (appKey) {
-        conditions.push(`app_key = $${params.length + 1}`);
-        params.push(appKey);
+      const { appKey, platform, status = 'open', startTime, endTime, limit = 100, offset = 0 } = query;
+      if (platform || startTime !== undefined || endTime !== undefined) {
+        const rows = await pool.query(`
+          WITH per_platform AS (
+            SELECT app_key, payload->>'fingerprint' AS fp, type, platform, count(*)::int AS n,
+              min(timestamp) AS earliest, max(timestamp) AS latest,
+              (array_agg(release ORDER BY timestamp, event_id))[1] AS first_version,
+              (array_agg(release ORDER BY timestamp DESC, event_id DESC))[1] AS version
+            FROM events WHERE (${failureSql}) AND ${scopeSql(status)}
+              AND ($1::text IS NULL OR app_key=$1) AND ($2::text IS NULL OR platform=$2)
+              AND timestamp BETWEEN $3 AND $4
+            GROUP BY 1,2,3,4
+          ), samples AS (
+            SELECT app_key, fp, type, sum(n)::int AS occurrences, min(earliest) AS first, max(latest) AS last,
+              jsonb_object_agg(platform,n) AS platforms,
+              (array_agg(first_version ORDER BY earliest))[1] AS first_version,
+              (array_agg(version ORDER BY latest DESC))[1] AS version
+            FROM per_platform GROUP BY 1,2,3
+          )
+          SELECT i.*,s.* FROM samples s JOIN issues i ON i.id=s.app_key || ':' || s.fp
+            AND i.app_key=s.app_key AND (i.error_type='http')=(s.type='http')
+          ORDER BY s.last DESC,i.id LIMIT $5 OFFSET $6`,
+          [appKey ?? null,platform ?? null,startTime ?? 0,endTime ?? Number.MAX_SAFE_INTEGER,limit,offset]);
+        return rows.rows.map(r => ({ ...summaryFor(rowToIssue(r),status), eventCount:r.occurrences,
+          firstSeenAt:Number(r.first), lastSeenAt:Number(r.last), firstSeenRelease:r.first_version,
+          lastSeenRelease:r.version, platformDistribution:r.platforms }));
       }
-
-      if (platform) {
-        conditions.push(`platform_distribution->>$${params.length + 1} IS NOT NULL`);
-        params.push(platform);
-      }
-
-      addIssueStatusCondition(conditions, status);
-      addTimeRangeConditions(conditions, params, 'last_seen_at', startTime, endTime);
-
-      if (conditions.length > 0) {
-        sql += ' WHERE ' + conditions.join(' AND ');
-      }
-
-      sql += ` ORDER BY last_seen_at DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`;
-      params.push(limit, offset);
-
-      const result = await pool.query(sql, params);
-      return result.rows.map(rowToIssue);
+      const order = status === 'archived'
+        ? "CASE WHEN archived_at IS NULL THEN (archive_record->'history'->>'last')::bigint ELSE last_seen_at END" : 'last_seen_at';
+      const result = await pool.query(`SELECT * FROM issues WHERE ($1::text IS NULL OR app_key=$1)
+        AND ${issueCondition(status)} ORDER BY ${order} DESC,id LIMIT $2 OFFSET $3`,[appKey ?? null,limit,offset]);
+      return result.rows.map(row => summaryFor(rowToIssue(row),status));
     },
 
     async getOverview(query: IssueQuery = {}): Promise<OverviewTotals> {
       const { appKey, platform, status = 'open', startTime, endTime } = query;
-      let eventSql = 'SELECT COUNT(*)::int as total, COUNT(CASE WHEN type = $1 THEN 1 END)::int as errors, COUNT(CASE WHEN type = $2 AND (payload->>\'success\')::boolean = false THEN 1 END)::int as failed_requests FROM events';
-      const eventParams: (string | number)[] = ['error', 'http'];
-      const conditions: string[] = [];
-
-      if (appKey) {
-        conditions.push(`app_key = $${eventParams.length + 1}`);
-        eventParams.push(appKey);
-      }
-
-      if (platform) {
-        conditions.push(`platform = $${eventParams.length + 1}`);
-        eventParams.push(platform);
-      }
-
-      addTimeRangeConditions(conditions, eventParams, 'timestamp', startTime, endTime);
-
-      if (conditions.length > 0) {
-        eventSql += ' WHERE ' + conditions.join(' AND ');
-      }
-
-      const eventResult = await pool.query(eventSql, eventParams);
-      const row = eventResult.rows[0];
-
-      let userSql = 'SELECT COUNT(DISTINCT COALESCE(user_id, anonymous_id))::int as affected_users FROM events';
-      const userParams: (string | number)[] = [];
-      const userConditions: string[] = ["type <> 'offline_diagnostic'"];
-
-      if (appKey) {
-        userConditions.push(`app_key = $${userParams.length + 1}`);
-        userParams.push(appKey);
-      }
-      if (platform) {
-        userConditions.push(`platform = $${userParams.length + 1}`);
-        userParams.push(platform);
-      }
-      addTimeRangeConditions(userConditions, userParams, 'timestamp', startTime, endTime);
-      if (userConditions.length > 0) {
-        userSql += ' WHERE ' + userConditions.join(' AND ');
-      }
-
-      const userResult = await pool.query(userSql, userParams);
-
-      let issueSql = 'SELECT COUNT(*)::int as issues FROM issues';
-      const issueParams: (string | number)[] = [];
-      const issueConditions: string[] = [];
-
-      if (appKey) {
-        issueConditions.push(`app_key = $${issueParams.length + 1}`);
-        issueParams.push(appKey);
-      }
-
-      if (platform) {
-        issueConditions.push(`platform_distribution->>$${issueParams.length + 1} IS NOT NULL`);
-        issueParams.push(platform);
-      }
-      addIssueStatusCondition(issueConditions, status);
-      addTimeRangeConditions(issueConditions, issueParams, 'last_seen_at', startTime, endTime);
-
-      if (issueConditions.length > 0) {
-        issueSql += ' WHERE ' + issueConditions.join(' AND ');
-      }
-
-      const issueResult = await pool.query(issueSql, issueParams);
-
-      return {
-        events: row.total ?? 0,
-        errors: row.errors ?? 0,
-        failedRequests: row.failed_requests ?? 0,
-        affectedUsers: userResult.rows[0]?.affected_users ?? 0,
-        issues: issueResult.rows[0]?.issues ?? 0
-      };
+      const filtered = platform || startTime !== undefined || endTime !== undefined;
+      const result = await pool.query(`SELECT ${metricsSql(status)},
+        ${filtered ? `count(DISTINCT app_key || ':' || (payload->>'fingerprint'))
+          FILTER (WHERE ${failureSql} AND ${scopeSql(status)})` :
+          `(SELECT count(*) FROM issues WHERE ($1::text IS NULL OR app_key=$1) AND ${issueCondition(status)})`}::int AS issues
+        FROM events WHERE ($1::text IS NULL OR app_key=$1) AND ($2::text IS NULL OR platform=$2)
+          AND timestamp BETWEEN $3 AND $4`, [appKey ?? null,platform ?? null,startTime ?? 0,endTime ?? Number.MAX_SAFE_INTEGER]);
+      return result.rows[0];
     },
 
-    async getAppsOverview(appKeys: string[]): Promise<Array<{ appKey: string; totals: OverviewTotals }>> {
-      if (appKeys.length === 0) return [];
-
-      const eventSql = `
-        SELECT app_key,
-               COUNT(*)::int as total,
-               COUNT(CASE WHEN type = $1 THEN 1 END)::int as errors,
-               COUNT(CASE WHEN type = $2 AND (payload->>'success')::boolean = false THEN 1 END)::int as failed_requests
-        FROM events
-        WHERE app_key = ANY($3)
-        GROUP BY app_key
-      `;
-      const eventResult = await pool.query(eventSql, ['error', 'http', appKeys]);
-
-      const userSql = `
-        SELECT app_key, COUNT(DISTINCT COALESCE(user_id, anonymous_id))::int as affected_users
-        FROM events
-        WHERE app_key = ANY($1) AND type <> 'offline_diagnostic'
-        GROUP BY app_key
-      `;
-      const userResult = await pool.query(userSql, [appKeys]);
-
-      const issueSql = `
-        SELECT app_key, COUNT(*)::int as issues
-        FROM issues
-        WHERE app_key = ANY($1) AND status <> 'archived' AND archived_at IS NULL
-        GROUP BY app_key
-      `;
-      const issueResult = await pool.query(issueSql, [appKeys]);
-
-      const userMap = new Map<string, number>();
-      for (const row of userResult.rows) {
-        userMap.set(String(row.app_key), Number(row.affected_users));
-      }
-
-      const issueMap = new Map<string, number>();
-      for (const row of issueResult.rows) {
-        issueMap.set(String(row.app_key), Number(row.issues));
-      }
-
-      const totalsMap = new Map<string, OverviewTotals>();
-      for (const row of eventResult.rows) {
-        const key = String(row.app_key);
-        totalsMap.set(key, {
-          events: Number(row.total),
-          errors: Number(row.errors),
-          failedRequests: Number(row.failed_requests),
-          affectedUsers: 0,
-          issues: 0
-        });
-      }
-
-      for (const [appKey, totals] of totalsMap) {
-        totals.affectedUsers = userMap.get(appKey) ?? 0;
-        totals.issues = issueMap.get(appKey) ?? 0;
-      }
-
-      return appKeys.map((appKey) => ({
-        appKey,
-        totals: totalsMap.get(appKey) ?? { events: 0, errors: 0, failedRequests: 0, affectedUsers: 0, issues: 0 }
-      }));
+    async getAppsOverview(appKeys, status = 'open') {
+      if (!appKeys.length) return [];
+      const result = await pool.query(`WITH metrics AS (
+        SELECT app_key, ${metricsSql(status)} FROM events WHERE app_key=ANY($1::text[]) GROUP BY app_key
+      ), counts AS (
+        SELECT app_key,count(*)::int AS issues FROM issues WHERE app_key=ANY($1::text[]) AND ${issueCondition(status)} GROUP BY app_key
+      )
+      SELECT * FROM metrics FULL JOIN counts USING(app_key)`,[appKeys]);
+      const byApp = new Map(result.rows.map(r => [r.app_key,r]));
+      return appKeys.map(appKey => {
+        const r = byApp.get(appKey);
+        return { appKey, totals: { events:r?.events ?? 0, errors:r?.errors ?? 0, failedRequests:r?.failedRequests ?? 0,
+          affectedUsers:r?.affectedUsers ?? 0, issues:r?.issues ?? 0 } };
+      });
     },
 
-    async getIssueDetail(id: string, platform?: string, eventLimit = 50, startTime?: number, endTime?: number, client?: Client): Promise<IssueDetail> {
+    async getIssueDetail(id: string, platform?: string, eventLimit = 50, startTime?: number, endTime?: number, client?: Client, status?: IssueQuery['status']): Promise<IssueDetail> {
       const issueResult = await pool.query('SELECT * FROM issues WHERE id = $1', [id]);
       if (issueResult.rows.length === 0) {
         return { issue: null, events: [] };
@@ -424,7 +312,8 @@ export async function createPostgresStore(options: PostgresStoreOptions): Promis
       const issue = rowToIssue(issueResult.rows[0]);
       const eventType = issue.errorType === 'http' ? 'http' : 'error';
 
-      const fields = client ? `payload, received_at, count(*) OVER ()::int AS n,
+      const filtered = client || platform || startTime !== undefined || endTime !== undefined;
+      const fields = filtered ? `payload, received_at, count(*) OVER ()::int AS n,
         min(timestamp) OVER () AS earliest, first_value(release) OVER (ORDER BY timestamp, event_id) AS first_version`
         : 'payload, received_at';
       let sql = 'SELECT ' + fields + ' FROM events WHERE type = $1 AND app_key = $2 AND payload->>\'fingerprint\' = $3';
@@ -439,6 +328,7 @@ export async function createPostgresStore(options: PostgresStoreOptions): Promis
         sql += ` AND (${clientSql}) = $${params.length + 1}`;
         params.push(client);
       }
+      if (status) sql += ' AND ' + scopeSql(status);
       addTimeRangeConditionsToSql();
 
       sql += ` ORDER BY timestamp DESC${client ? ', event_id DESC' : ''} LIMIT $${params.length + 1}`;
@@ -448,10 +338,12 @@ export async function createPostgresStore(options: PostgresStoreOptions): Promis
       const events = eventResult.rows.map((row) => ({ ...parsePayload(row.payload), receivedAt: row.received_at == null ? null : Number(row.received_at) }));
 
       const firstRow = eventResult.rows[0];
-      const summary = client && firstRow ? scopedIssue(issue, {
-        client, count: firstRow.n, first: Number(firstRow.earliest), last: events[0].timestamp,
+      const base = summaryFor(issue,status ?? 'all');
+      const summary = filtered && firstRow ? scopedIssue(base, {
+        client: client ?? 'other', count: firstRow.n, first: Number(firstRow.earliest), last: events[0].timestamp,
         firstRelease: firstRow.first_version, release: events[0].release ?? null
-      }) : issue;
+      }) : base;
+      if (filtered && firstRow && !client) summary.platformDistribution = platform ? { [platform]: firstRow.n } : base.platformDistribution;
       return { issue: summary, events };
 
       function addTimeRangeConditionsToSql(): void {
@@ -469,7 +361,8 @@ export async function createPostgresStore(options: PostgresStoreOptions): Promis
     async archiveIssue(id: string, archivedAt: number, note = ''): Promise<IssueSummary | null> {
       const result = await pool.query(
         `UPDATE issues SET archived_at = CASE WHEN archived_at IS NULL THEN $1 ELSE archived_at END,
-          archive_record = CASE WHEN archived_at IS NULL THEN $3::jsonb ELSE archive_record END,
+          archive_record = CASE WHEN archived_at IS NULL THEN $3::jsonb ||
+            CASE WHEN archive_record ? 'history' THEN jsonb_build_object('history',archive_record->'history') ELSE '{}'::jsonb END ELSE archive_record END,
           status = 'archived' WHERE id = $2 RETURNING *`,
         [archivedAt, id, JSON.stringify({ note, archivedAt })]
       );
@@ -986,7 +879,7 @@ async function backfillFailedHttpIssues(pool: Pool): Promise<void> {
 
 async function upsertIssue(poolOrClient: Pool | PoolClient, event: ErrorEvent): Promise<void> {
   const id = `${event.appKey}:${event.fingerprint}`;
-  const existing = await poolOrClient.query('SELECT event_count, last_seen_at, platform_distribution, fixed_in_release FROM issues WHERE id = $1', [id]);
+  const existing = await poolOrClient.query('SELECT event_count, last_seen_at, platform_distribution, fixed_in_release, status, archived_at, archive_record FROM issues WHERE id = $1 FOR UPDATE', [id]);
 
   if (existing.rows.length === 0) {
     await poolOrClient.query(
@@ -1004,6 +897,9 @@ async function upsertIssue(poolOrClient: Pool | PoolClient, event: ErrorEvent): 
   await updateIssueRecurrence(poolOrClient, {
     id,
     eventCount: (row.event_count as number) + 1,
+    eventId: event.eventId,
+    recurring: row.status === 'archived' || row.archived_at != null,
+    split: Boolean(row.archive_record?.history),
     lastSeenAt: Math.max(Number(row.last_seen_at), event.timestamp),
     platformDistribution: distribution,
     fixedInRelease: nullableString(row.fixed_in_release),
@@ -1016,7 +912,7 @@ async function upsertIssue(poolOrClient: Pool | PoolClient, event: ErrorEvent): 
 async function upsertHttpIssue(poolOrClient: Pool | PoolClient, event: HttpEvent & { fingerprint: string }): Promise<void> {
   const id = `${event.appKey}:${event.fingerprint}`;
   const message = httpEventSummary(event);
-  const existing = await poolOrClient.query('SELECT event_count, last_seen_at, platform_distribution, fixed_in_release FROM issues WHERE id = $1', [id]);
+  const existing = await poolOrClient.query('SELECT event_count, last_seen_at, platform_distribution, fixed_in_release, status, archived_at, archive_record FROM issues WHERE id = $1 FOR UPDATE', [id]);
 
   if (existing.rows.length === 0) {
     await poolOrClient.query(
@@ -1034,6 +930,9 @@ async function upsertHttpIssue(poolOrClient: Pool | PoolClient, event: HttpEvent
   await updateIssueRecurrence(poolOrClient, {
     id,
     eventCount: (row.event_count as number) + 1,
+    eventId: event.eventId,
+    recurring: row.status === 'archived' || row.archived_at != null,
+    split: Boolean(row.archive_record?.history),
     lastSeenAt: Math.max(Number(row.last_seen_at), event.timestamp),
     platformDistribution: distribution,
     fixedInRelease: nullableString(row.fixed_in_release),
@@ -1082,6 +981,9 @@ async function updateIssueRecurrence(
   input: {
     id: string;
     eventCount: number;
+    eventId: string;
+    recurring: boolean;
+    split: boolean;
     lastSeenAt: number;
     platformDistribution: Record<string, number>;
     fixedInRelease: string | null;
@@ -1090,6 +992,22 @@ async function updateIssueRecurrence(
     message: string;
   }
 ): Promise<void> {
+  if (input.recurring || input.split) {
+    // Server-only ordinal on new occurrences; no rewrites of historical evidence.
+    await poolOrClient.query("UPDATE events SET payload = payload || jsonb_build_object('__hgOrdinal', $2::int) WHERE event_id = $1",
+      [input.eventId,input.eventCount]);
+  }
+  if (input.recurring) {
+    await poolOrClient.query(`UPDATE issues SET archive_record =
+      coalesce(archive_record,jsonb_build_object('note','','archivedAt',archived_at)) ||
+      jsonb_build_object('history',jsonb_build_object('count',event_count,'platforms',platform_distribution,
+        'last',last_seen_at,'release',last_seen_release,'message',message,'at',archived_at,
+        'next',$2::bigint,'nextRelease',$3::text)),
+      archived_at=NULL, status='open', event_count=$1, last_seen_at=$2, last_seen_release=$3,
+      platform_distribution=$4, message=$5 WHERE id=$6`,
+      [input.eventCount,input.eventTimestamp,input.eventRelease ?? null,JSON.stringify(input.platformDistribution),input.message,input.id]);
+    return;
+  }
   if (!input.fixedInRelease || (input.eventRelease && compareRelease(input.eventRelease, input.fixedInRelease) >= 0)) {
     await poolOrClient.query(
       `UPDATE issues
@@ -1098,8 +1016,8 @@ async function updateIssueRecurrence(
            last_seen_release = CASE WHEN $6 >= last_seen_at THEN COALESCE($3, last_seen_release) ELSE last_seen_release END,
            message = CASE WHEN $6 >= last_seen_at THEN $7 ELSE message END,
            platform_distribution = $4,
-           archived_at = CASE WHEN status = 'archived' AND archive_record IS NOT NULL THEN archived_at ELSE NULL END,
-           status = CASE WHEN status = 'archived' AND archive_record IS NOT NULL THEN 'archived' WHEN status = 'repairing' THEN 'repairing' ELSE 'open' END
+           archived_at = NULL,
+           status = CASE WHEN status = 'repairing' THEN 'repairing' ELSE 'open' END
        WHERE id = $5`,
       [input.eventCount, input.lastSeenAt, input.eventRelease ?? null, JSON.stringify(input.platformDistribution), input.id, input.eventTimestamp, input.message]
     );
@@ -1118,26 +1036,18 @@ async function updateIssueRecurrence(
   );
 }
 
-function addIssueStatusCondition(conditions: string[], status: IssueQuery['status'] = 'open'): void {
-  if (status === 'all') return;
-  conditions.push(status === 'archived' ? "(status = 'archived' OR archived_at IS NOT NULL)" : "status <> 'archived' AND archived_at IS NULL");
+function issueCondition(status: IssueQuery['status']): string {
+  if (status === 'all') return 'TRUE';
+  return status === 'archived'
+    ? "(status='archived' OR archived_at IS NOT NULL OR archive_record->'history' IS NOT NULL)"
+    : "status <> 'archived' AND archived_at IS NULL";
 }
 
-function addTimeRangeConditions(
-  conditions: string[],
-  params: (string | number)[],
-  column: string,
-  startTime?: number,
-  endTime?: number
-): void {
-  if (startTime !== undefined) {
-    conditions.push(`${column} >= $${params.length + 1}`);
-    params.push(startTime);
-  }
-  if (endTime !== undefined) {
-    conditions.push(`${column} <= $${params.length + 1}`);
-    params.push(endTime);
-  }
+function metricsSql(status: IssueQuery['status']): string {
+  return `count(*)::int AS events,
+    count(*) FILTER (WHERE type='error' AND ${scopeSql(status)})::int AS errors,
+    count(*) FILTER (WHERE type='http' AND payload->>'success'='false' AND ${scopeSql(status)})::int AS "failedRequests",
+    count(DISTINCT coalesce(user_id,anonymous_id)) FILTER (WHERE type <> 'offline_diagnostic')::int AS "affectedUsers"`;
 }
 
 function parsePayload(payload: unknown): HealthGuardEvent {
@@ -1168,7 +1078,7 @@ function rowToApp(row: Record<string, unknown>): AppRecord {
 }
 
 function rowToIssue(row: Record<string, unknown>): IssueSummary {
-  const archived = row.archived_at !== null && row.archived_at !== undefined;
+  const archived = row.status === 'archived' || (row.archived_at !== null && row.archived_at !== undefined);
   const status = archived ? 'archived' : String(row.status ?? 'open') as IssueSummary['status'];
   return {
     id: String(row.id),

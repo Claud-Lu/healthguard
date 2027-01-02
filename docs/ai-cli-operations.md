@@ -190,13 +190,17 @@ The package is source-only, not published to pub.dev. Pin reviewed commit 792e32
 Run `yarn vitest run apps/server/src/project-rename.test.ts apps/server/src/store/project-rename.test.ts` for API validation and PostgreSQL WASM persistence. For browser verification, start a disposable in-memory Collector and a Dashboard proxying it, then run `RENAME_TEST_URL=http://127.0.0.1:5198 node scripts/verify-project-rename.cjs` with Playwright and Chrome available. `PLAYWRIGHT_MODULE` may point to an existing Playwright installation. The script refuses non-local hosts, creates only test data, and checks list/detail rename, blank names, failed-save retry, cancellation, reload, localization and dialog geometry at desktop/mobile widths.
 
 
+## Current and archived occurrences
+
+The overview, project list API, client report, issues and issue detail accept `status=open`, `status=archived` and `status=all`. The default is current for lists and totals. For compatibility, a direct detail request without a status returns the full issue. The Dashboard passes the selected status. Raw event volume, distinct reporting users and device diagnostics retain their original scope. A fingerprint can occur in both current and archived rows. All history counts that issue once. Manual restore returns the latest archived group to Current. An already recurring issue has read-only historical samples.
+
 ## Confirmed manual archive and notes
 
 The Dashboard is a monitoring and archive workspace, not an automatic repair executor. Use Copy for AI to hand off diagnostics to your development tool. Repair-stage controls, version verification forms and PR editing are no longer shown; existing records and legacy APIs remain intact for compatibility.
 
 Click Archive to open a confirmation dialog with an optional note (up to 4000 characters). Cancel or Escape makes no request. Confirm archives directly, without a fixed/verified release prerequisite. Errors preserve the draft for retry. Archived details display the saved note and timestamp as plain text. Restore returns the issue to Current issues and retains the last archive note.
 
-Only the project owner can archive or restore an issue. PATCH /api/issues/:id/archive accepts an optional JSON object { "note": "Server-side fix or another reason" }; omitted/blank notes are allowed, unknown fields and notes over 4000 characters are rejected. The archive record and timestamp are saved atomically; retries do not replace an existing archive record. New occurrences still increment counts but keep manually archived issues archived until explicitly restored. This is organization, not proof of a fix or recovery.
+Only the project owner can archive or restore an issue. PATCH /api/issues/:id/archive accepts an optional JSON object { "note": "Server-side fix or another reason" }; omitted/blank notes are allowed, unknown fields and notes over 4000 characters are rejected. The archive record and timestamp are saved atomically; retries do not replace an existing archive record. Project scores, errors and failed requests use current issues. In project details, switch between Current, Archived and All history. When an issue recurs, only newly accepted occurrences count toward current totals and alert thresholds. Earlier occurrences remain in Archived.
 
 Deploy Collector before Dashboard. PostgreSQL adds issues.archive_record JSONB without deleting historical events, repair records, versions or PR links. Back up the database/image/frontend and verify owner-only archive, note readback, incoming-event behavior and restore. No SDK or consuming App upgrade is needed.
 
@@ -240,7 +244,7 @@ Issue row metadata keeps type and event count on the left, with platform and tim
 
 ## Compact project detail layout
 
-The active project is identified in the sidebar; its duplicate main heading and description are omitted. Filters and actions share a wrapping toolbar, and all five metrics remain in one compact horizontal row with label and value on the same line (scrollable on narrow screens). The current/archive switch controls visibility; misleading repair-stage tabs are removed. Filtering, detail selection, request titles and repair actions retain their existing behavior.
+The active project is identified in the sidebar; its duplicate main heading and description are omitted. Filters and actions share a wrapping toolbar, and all five metrics remain in one compact horizontal row with label and value on the same line (scrollable on narrow screens). The status control filters errors, failed requests, issue counts and samples together. Filtering, detail selection, request titles and repair actions retain their existing behavior.
 
 The Issue heading and search field share one row; the redundant group total is omitted; the compact Issues metric still shows the count. Filter chevrons are inset 12px with 36px reserved for text, and selectors/date fields share a 38px height. Keyboard focus remains visible.
 

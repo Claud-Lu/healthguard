@@ -197,7 +197,7 @@ export function createServerApp(store: Store, options?: { corsOrigin?: string | 
     return { totals };
   });
 
-  app.get<{ Querystring: { appKeys?: string } }>('/api/apps/overview', async (request, reply) => {
+  app.get<{ Querystring: { appKeys?: string; status?: string } }>('/api/apps/overview', async (request, reply) => {
     const user = await authenticate(store, request.headers.authorization);
     if (!user) {
       return reply.status(401).send({ message: 'Unauthorized' });
@@ -205,7 +205,9 @@ export function createServerApp(store: Store, options?: { corsOrigin?: string | 
 
     const raw = request.query.appKeys;
     const appKeys = raw ? raw.split(',').filter(Boolean) : [];
-    const apps = await store.getAppsOverview(appKeys);
+    const parsed = parseIssueQuery({ status: request.query.status });
+    if (!parsed.valid) return reply.status(400).send({ message: parsed.message });
+    const apps = await store.getAppsOverview(appKeys, parsed.query.status);
     return { apps };
   });
 
@@ -554,7 +556,8 @@ export function createServerApp(store: Store, options?: { corsOrigin?: string | 
       undefined,
       issueQuery.query.startTime,
       issueQuery.query.endTime,
-      request.query.client
+      request.query.client,
+      request.query.status ? issueQuery.query.status : undefined
     );
 
     if (!detail.issue) {

@@ -48,7 +48,11 @@ export interface IssueSummary {
   platformDistribution: Record<string, number>;
   archived: boolean;
   archivedAt: number | null;
-  archiveRecord?: { note: string; archivedAt: number } | null;
+  historical?: boolean;
+  archiveRecord?: { note: string; archivedAt: number; history?: {
+    count: number; platforms: Record<string, number>; last: number; release: string | null;
+    message: string; at: number; next: number; nextRelease: string | null;
+  } } | null;
 }
 
 export interface OverviewTotals {
@@ -59,7 +63,7 @@ export interface OverviewTotals {
   issues: number;
 }
 
-export type StoredEvent = HealthGuardEvent & { receivedAt?: number | null; diagnosticOnly?: true };
+export type StoredEvent = HealthGuardEvent & { receivedAt?: number | null; diagnosticOnly?: true; __hgOrdinal?: number };
 
 export interface IssueDetail {
   issue: IssueSummary | null;
@@ -166,8 +170,8 @@ export interface Store {
   getClientReport(query: ClientQuery, listed: string[]): Promise<ClientData>;
   listIssues(query?: IssueQuery): Promise<IssueSummary[]>;
   getOverview(query?: IssueQuery): Promise<OverviewTotals>;
-  getAppsOverview(appKeys: string[]): Promise<Array<{ appKey: string; totals: OverviewTotals }>>;
-  getIssueDetail(id: string, platform?: string, eventLimit?: number, startTime?: number, endTime?: number, client?: Client): Promise<IssueDetail>;
+  getAppsOverview(appKeys: string[], status?: IssueStatusFilter): Promise<Array<{ appKey: string; totals: OverviewTotals }>>;
+  getIssueDetail(id: string, platform?: string, eventLimit?: number, startTime?: number, endTime?: number, client?: Client, status?: IssueStatusFilter): Promise<IssueDetail>;
   archiveIssue(id: string, archivedAt: number, note?: string): Promise<IssueSummary | null>;
   reopenIssue(id: string): Promise<IssueSummary | null>;
   markIssueFixed(id: string, fixedInRelease: string): Promise<IssueSummary | null>;

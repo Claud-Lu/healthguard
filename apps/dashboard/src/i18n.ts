@@ -37,6 +37,7 @@ export type MessageKey =
   | 'issueHistory'
   | 'currentIssues'
   | 'archivedIssues'
+  | 'allHistory'
   | 'archiveIssue'
   | 'reopenIssue'
   | 'archivedAt'
@@ -100,7 +101,7 @@ const messages: Record<Locale, Messages> = {
     create: 'Create',
     createApp: 'Create App',
     currentAppKey: 'Current App Key',
-    dashboardHomeSubtitle: 'Select a project to inspect its health data, issues, and SDK setup.',
+    dashboardHomeSubtitle: 'Errors, failed requests and health scores reflect current issues. Open a project for archives and full history.',
     dashboardIntroTitle: 'Self-hosted monitoring for H5 and mini-program apps',
     dashboardIntroBody: 'HealthGuard collects frontend errors, failed requests, breadcrumbs, and platform distribution in a private dashboard that can run on your own server.',
     dashboardIntroPrivacy: 'Private deployment',
@@ -125,6 +126,7 @@ const messages: Record<Locale, Messages> = {
     issueHistory: 'History',
     currentIssues: 'Current',
     archivedIssues: 'Archived',
+    allHistory: 'All history',
     archiveIssue: 'Archive',
     reopenIssue: 'Reopen',
     archivedAt: 'Archived:',
@@ -185,7 +187,7 @@ const messages: Record<Locale, Messages> = {
     create: '创建',
     createApp: '添加项目',
     currentAppKey: '当前 App Key',
-    dashboardHomeSubtitle: '选择一个项目后查看它的健康数据、Issue 和 SDK 接入信息。',
+    dashboardHomeSubtitle: '错误、失败请求和健康评分只统计当前问题。进入项目可查看已归档和全部历史。',
     dashboardIntroTitle: '开源、自托管的应用健康监控',
     dashboardIntroBody: 'HealthGuard 用私有化看板采集前端错误、失败请求、面包屑和多端平台分布，适合 H5、小程序与 uni-app 项目快速接入。',
     dashboardIntroPrivacy: '私有化部署',
@@ -208,8 +210,9 @@ const messages: Record<Locale, Messages> = {
     invalidEmail: '请输入正确的邮箱地址。',
     issueDetail: 'Issue 详情',
     issueHistory: '历史错误',
-    currentIssues: '当前错误',
+    currentIssues: '当前问题',
     archivedIssues: '已归档',
+    allHistory: '全部历史',
     archiveIssue: '归档',
     reopenIssue: '恢复',
     archivedAt: '归档:',

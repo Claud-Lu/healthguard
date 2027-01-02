@@ -11,14 +11,14 @@ async function fixture() {
  return {app,store,headers,foreign,id:`${project.appKey}:test`};
 }
 describe('manual archive with optional note',()=>{
- it('archives an unverified issue, trims the note, persists it and remains archived after recurrence',async()=>{
+ it('archives an unverified issue, trims the note, persists it and reopens on recurrence without losing the note',async()=>{
   const f=await fixture();try{
    const response=await f.app.inject({method:'PATCH',url:`/api/issues/${encodeURIComponent(f.id)}/archive`,headers:f.headers,payload:{note:'  Server fixed; no App release needed  '}});
    expect(response.statusCode).toBe(200);
    expect(response.json().issue).toMatchObject({status:'archived',verifiedInRelease:null,archiveRecord:{note:'Server fixed; no App release needed'}});
    const detail=await f.store.getIssueDetail(f.id);expect(detail.issue?.archiveRecord?.note).toBe('Server fixed; no App release needed');
    await f.store.ingestEvents([{...detail.events[0],eventId:'recurrence',timestamp:2}]);
-   expect((await f.store.getIssueDetail(f.id)).issue).toMatchObject({status:'archived',eventCount:2});
+   expect((await f.store.getIssueDetail(f.id)).issue).toMatchObject({status:'open',eventCount:2,archiveRecord:{note:'Server fixed; no App release needed'}});
    const reopened=await f.app.inject({method:'PATCH',url:`/api/issues/${encodeURIComponent(f.id)}/reopen`,headers:f.headers});expect(reopened.json().issue.status).toBe('open');
   }finally{await f.app.close();}
  });

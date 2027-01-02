@@ -56,6 +56,20 @@ async function verify(store: Store) {
     await store.archiveIssue('mixed:mixed-issue',now);
     expect((await read(report+'&client=mac')).json().issues).toHaveLength(0);
     expect((await read(report+'&client=mac&status=archived')).json().issues[0].eventCount).toBe(56);
+    expect((await read(report)).json().clients.mac.trend).toEqual(Array(7).fill(0));
+    await store.ingestEvents([event('again','darwin',now-100)]);
+    for (const [status,n] of [['open',1],['archived',56],['all',57]] as const) {
+      const result=(await read(report+'&client=mac&status='+status)).json();
+      expect(result.totals.errors).toBe(n);
+      expect(result.clients.mac.trend.reduce((a:number,b:number)=>a+b,0)).toBe(n);
+      expect(result.issues[0].eventCount).toBe(n);
+      const detail=(await read(issue+'?client=mac&status='+status)).json();
+      expect(detail.issue.eventCount).toBe(n);
+      expect(detail.events.some((e:ErrorEvent)=>e.eventId==='again')).toBe(status==='open'); // Older timestamp falls outside the latest 50 in all history.
+      const batch=(await read('/api/apps/overview?appKeys=mixed&status='+status)).json();
+      expect(batch.apps[0].totals).toEqual((await read('/api/overview?appKey=mixed&status='+status)).json().totals);
+    }
+    expect((await read('/api/apps/overview?appKeys=mixed&status=nope')).statusCode).toBe(400);
   } finally { await app.close(); }
 }
 
