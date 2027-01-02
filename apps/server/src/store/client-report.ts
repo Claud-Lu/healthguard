@@ -1,4 +1,4 @@
-import { occurrenceMatches, scopeSql, summaryFor } from './scope';
+import { failureSql, occurrenceMatches, scopeSql, summaryFor } from './scope';
 import type { Pool } from 'pg';
 import type { IssueQuery, IssueSummary, StoredEvent } from './types';
 
@@ -97,15 +97,21 @@ export async function postgresReport(pool: Pool, q: ClientQuery, listed: string[
   const report = empty();
   const where = "app_key = $1 AND platform = 'web' AND timestamp BETWEEN $2 AND $3";
   const params = [q.appKey, q.startTime ?? 0, q.endTime ?? Number.MAX_SAFE_INTEGER];
-  const failure = "(type = 'error' OR (type = 'http' AND payload->>'success' = 'false'))";
+  // Compute membership once per failure. Repeating the correlated lookup
+  // for every day can trigger expensive PostgreSQL JIT compilation.
   const totals = await pool.query(`
-    SELECT ${clientSql} AS client, count(*)::int AS events,
-      count(*) FILTER (WHERE type='error' AND ${scopeSql(q.status)})::int AS errors,
-      count(*) FILTER (WHERE type='http' AND payload->>'success'='false' AND ${scopeSql(q.status)})::int AS failed,
-      count(DISTINCT coalesce(user_id, anonymous_id)) FILTER (WHERE type <> 'offline_diagnostic')::int AS users,
-      ARRAY[${q.days.map((_,i) => `count(*) FILTER (WHERE ${failure} AND ${scopeSql(q.status)} AND timestamp >= $${4+i}::bigint
+    WITH classified AS MATERIALIZED (
+      SELECT ${clientSql} AS client, type, timestamp, coalesce(user_id,anonymous_id) AS visitor,
+        CASE WHEN ${failureSql} THEN ${scopeSql(q.status)} ELSE false END AS counted
+      FROM events WHERE ${where}
+    )
+    SELECT client, count(*)::int AS events,
+      count(*) FILTER (WHERE counted AND type='error')::int AS errors,
+      count(*) FILTER (WHERE counted AND type='http')::int AS failed,
+      count(DISTINCT visitor) FILTER (WHERE type <> 'offline_diagnostic')::int AS users,
+      ARRAY[${q.days.map((_,i) => `count(*) FILTER (WHERE counted AND timestamp >= $${4+i}::bigint
         AND timestamp < $${4+i}::bigint + 86400000)::int`).join(',')}] AS trend
-    FROM events WHERE ${where} GROUP BY 1`, [...params, ...q.days]);
+    FROM classified GROUP BY client`, [...params, ...q.days]);
   for (const r of totals.rows) {
     report.stats[r.client as Client] = { events: r.events, errors: r.errors, failedRequests: r.failed, affectedUsers: r.users, trend: r.trend };
   }
@@ -118,7 +124,7 @@ export async function postgresReport(pool: Pool, q: ClientQuery, listed: string[
         count(*)::int AS n, min(timestamp) AS earliest, max(timestamp) AS latest,
         (array_agg(release ORDER BY timestamp, event_id))[1] AS first_version,
         (array_agg(release ORDER BY timestamp DESC, event_id DESC))[1] AS version
-      FROM events WHERE ${where} AND ${failure} AND ${scopeSql(q.status)}
+      FROM events WHERE ${where} AND ${failureSql} AND ${scopeSql(q.status)}
         AND ${q.client ? '(' + clientSql + ') = $4' : "app_key || ':' || (payload->>'fingerprint') = ANY($4::text[])"}
       GROUP BY 1,2,3,4
     )
